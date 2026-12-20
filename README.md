@@ -127,7 +127,9 @@ git clone <shell-repo-url> "$(ws --config root)/shop"
 ws --bootstrap shop      # clones what is missing, recreates worktrees, relinks. Safe to rerun.
 ```
 
-Symlinked and cloned projects mix freely in one workspace. Bootstrap restores the clones and worktrees recorded in `workspace.conf`. Re-add symlinked projects with `ws --add shop <path>` on the new machine.
+For Git projects, `ws --add` records the origin and branch as `"api|link:git@github.com:acme/api.git|main"`. Set `WS_REPOS_ROOT` (default `~/repos`) before bootstrap. It searches recursively for the same origin URL, leaving an existing checkout on its current branch. Otherwise it clones into `$WS_REPOS_ROOT/<linkname>` on the recorded branch (remote default for detached HEAD), then links it. Occupied destinations are never replaced.
+
+Missing, local or credential-bearing HTTPS origins get a local-only comment and a warning. Bootstrap skips these. Re-add them, non-Git folders and older unrecorded links with `ws --add shop <path>`. `ws --remove` removes the corresponding record.
 
 ## Merged agents, skills, commands, hooks
 
@@ -436,7 +438,7 @@ The symlink folder is for the shell. Editors and Claude Code do not treat that f
 | `.ws/claude.sh` | `ws --claude`. Starts Claude with `--add-dir` for every project so skills are loaded too. |
 | `.ws/codex.sh` | `ws --codex`. Starts Codex with the workspace-write sandbox and additional project directories. |
 | `.claude/{agents,commands,skills,hooks}/<project>--<item>`, `.codex/{agents,skills}/…` | Symlinks that merge every project's assistant config, so a session started in the workspace sees all of it. |
-| `workspace.conf` | Manifest of clones and worktrees. `ws --bootstrap` rebuilds from it. |
+| `workspace.conf` | Manifest of clones, linked repos and worktrees. `ws --bootstrap` rebuilds from it. |
 | `CLAUDE.md`, `AGENTS.md`, `README.md` | Written once, then yours. |
 | `.gitignore` | Regenerated, so the workspace shell can be its own git repo that never tracks project contents. |
 

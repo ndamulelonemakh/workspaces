@@ -76,6 +76,8 @@ cmd_add() {
   [[ "$link" != .* && "$link" != *.code-workspace ]] || die "reserved project name"
   [[ ! -e "$WS_ROOT/$1/$link" && ! -L "$WS_ROOT/$1/$link" ]] \
     || die "'$link' already exists in '$1' (give a different linkname)"
+  [[ ! -L "$WS_ROOT/$1" && ! -L "$WS_ROOT/$1/workspace.conf" ]] || die "unsafe manifest path"
+  record_link "$WS_ROOT/$1" "$link" "$target"
   ln -s "$target" "$WS_ROOT/$1/$link"
   echo "$WS_ROOT/$1/$link -> $target"
   sync_one "$1"
@@ -86,6 +88,8 @@ cmd_remove() {
   need_ws "$1"
   [[ -n "$2" && "$2" != */* && "$2" != .* ]] || die "invalid link name"
   [[ -L "$WS_ROOT/$1/$2" ]] || die "'$2' is not a symlink in '$1'"
+  [[ ! -L "$WS_ROOT/$1" && ! -L "$WS_ROOT/$1/workspace.conf" ]] || die "unsafe manifest path"
+  conf_del "$WS_ROOT/$1" "$2"
   rm "$WS_ROOT/$1/$2"
   echo "Removed link $2 from $1"
   sync_one "$1"

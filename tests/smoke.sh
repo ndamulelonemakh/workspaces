@@ -227,6 +227,34 @@ mkremote() { # name : bare remote with one commit carrying a Claude agent and a 
 }
 mkremote api; mkremote web
 
+# Exercise a portable origin offline with Git's transport rewrite.
+(
+  export WS_REPOS_ROOT="$tmp/new repos" GIT_CONFIG_GLOBAL="$tmp/link.gitconfig"
+  url=https://example.invalid/api.git
+  git config --global url."$tmp/remote-api.git".insteadOf "$url"
+  git clone -q "$url" "$tmp/original"
+  "$ws" --create linked >/dev/null
+  "$ws" --add linked "$tmp/original" service >/dev/null
+  "$ws" --add linked "$tmp/seed-web" localweb >/dev/null
+  cd "$WS_ROOT/linked"
+  grep -Fq "service|link:$url|main" workspace.conf || fail "missing link"
+  ! grep -Fq "$tmp" workspace.conf || fail "local path leaked"
+  rm service localweb
+  "$ws" --bootstrap linked >"$tmp/link.log" 2>&1
+  grep -q 'skipping local-only project localweb' "$tmp/link.log" || fail "missing warning"
+  [[ -L service && -d service/.git && ! -L localweb ]] || fail "link bootstrap"
+  rm service
+  mkdir "$WS_REPOS_ROOT/group"
+  mv "$WS_REPOS_ROOT/service" "$WS_REPOS_ROOT/group/other"
+  git -C "$WS_REPOS_ROOT/group/other" checkout -qb private
+  "$ws" --bootstrap linked >/dev/null
+  [[ $(git -C service branch --show-current) == private ]] || fail "reuse nested checkout"
+  "$ws" --remove linked service >/dev/null
+  ! grep -q 'service|' workspace.conf || fail "stale link"
+  cd "$tmp"
+  mv "$WS_ROOT/linked" "$tmp/tested-links"
+)
+
 "$ws" --create multi "$tmp/remote-api.git" >/dev/null
 "$ws" --clone multi "$tmp/remote-web.git" site -b main >/dev/null
 [[ -d $WS_ROOT/multi/remote-api/.git && -d $WS_ROOT/multi/site/.git ]] || fail "clones missing"
@@ -609,7 +637,7 @@ if { [[ $(uname) == Darwin ]] && command -v fswatch >/dev/null; } ||
   echo '{"folders":[{"path":"../../src/web"},{"path":"../../src/repo with spaces","name":"third"}]}' > "$loose"
   sleep 4
   [[ -L "$WS_ROOT/live/third" && ! -L "$WS_ROOT/live/api" ]] || fail "watch edit"
-  [[ $(grep -c 'updated .*live.code-workspace' "$tmp/watch.log") == 2 ]] || fail "watch loop"
+  [[ $(grep -Fxc "ws: synced $WS_ROOT/live" "$tmp/watch.log") == 2 ]] || fail "watch loop"
   kill "$watcher"
   wait "$watcher" || true
   trap 'rm -rf "$tmp"' EXIT
