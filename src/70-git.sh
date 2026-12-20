@@ -46,9 +46,17 @@ cmd_bootstrap() {
   [[ $# -eq 1 ]] || die "usage: ws --bootstrap <name>"
   need_ws "$1"
   local dir="$WS_ROOT/$1" e name spec branch src
+  [[ ! -L "$dir" && ! -L "$dir/workspace.conf" ]] || die "unsafe manifest path"
+  if [[ -f "$dir/workspace.conf" ]]; then
+    while IFS= read -r e; do
+      [[ "$e" != "  # local-only: "* ]] || echo "ws: skipping local-only project ${e#*local-only: }" >&2
+    done < "$dir/workspace.conf"
+  fi
   while IFS= read -r e; do
     IFS='|' read -r name spec branch <<<"$e"
-    if [[ "$spec" == worktree:* ]]; then
+    if [[ "$spec" == link:* ]]; then
+      bootstrap_link "$dir" "$name" "${spec#link:}" "$branch"
+    elif [[ "$spec" == worktree:* ]]; then
       src=${spec#worktree:}
       if [[ -e "$dir/$name" ]]; then echo "ws: $name present"; continue; fi
       if ! is_git "$dir/$src"; then
@@ -64,7 +72,7 @@ cmd_bootstrap() {
     fi
   done < <(conf_list "$dir")
   sync_one "$1"
-  echo "Bootstrap complete. To re-add symlinked projects, run: ws --add $1 <path>"
+  echo "Bootstrap complete. To re-add unrecorded projects, run: ws --add $1 <path>"
 }
 
 cmd_pull() {

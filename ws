@@ -781,8 +781,9 @@ conf_init() {
   local f="$1/workspace.conf"
   [[ -f "$f" ]] && return 0
   cat > "$f" <<'EOF'
-# Clones and worktrees for this workspace. Managed by ws; safe to edit.
+# Clones, links and worktrees for this workspace. Managed by ws; safe to edit.
 #   "name|git-url"
+#   "name|link:<git-url>|<branch>"
 #   "name|git-url|branch"
 #   "name|worktree:<project>|<branch>"   (list the project before its worktrees)
 # Rebuild on another machine with: ws --bootstrap <workspace>
@@ -815,7 +816,11 @@ conf_add() { # dir entry
   tmp=$(mktemp)
   while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$done_" -eq 0 && "$line" == ")" ]]; then
-      printf '  "%s"\n' "$entry"
+      if [[ "${3:-}" == comment ]]; then
+        printf '  # local-only: %s\n' "${entry%%|*}"
+      else
+        printf '  "%s"\n' "$entry"
+      fi
       done_=1
     fi
     printf '%s\n' "$line"
@@ -829,6 +834,7 @@ conf_del() { # dir name
   [[ -f "$f" ]] || return 0
   tmp=$(mktemp)
   while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" != "  # local-only: $2" ]] || continue
     if [[ "$line" =~ ^[[:space:]]*\"([^\"|]*)[\"|] && "${BASH_REMATCH[1]}" == "$2" ]]; then
       continue
     fi
@@ -851,6 +857,57 @@ safe_branch() { printf '%s' "${1//[^A-Za-z0-9._-]/-}"; }
 
 is_git() { [[ -d "$1/.git" || -f "$1/.git" ]]; }
 
+
+# Reject local paths, transport helpers, embedded HTTPS credentials and delimiters.
+portable_origin() {
+  [[ "$1" != *['"|?#']* && "$1" != *[[:space:]]* ]] || return 1
+  [[ "$1" =~ ^(https?|git)://[^/@]+/[^@]+$ ||
+     "$1" =~ ^ssh://([a-zA-Z0-9._-]+@)?[^/@]+/[^@]+$ ||
+     "$1" =~ ^([a-zA-Z0-9._-]+@)?[a-zA-Z0-9._-]+:[^:/].*$ ]]
+}
+
+record_link() {
+  local url branch
+  is_git "$3" || return 0
+  url=$(git -C "$3" config --local --get remote.origin.url || true)
+  branch=$(git -C "$3" symbolic-ref -q --short HEAD || true)
+  if portable_origin "$url" && [[ "$branch" != *['"|']* ]]; then
+    conf_add "$1" "$2|link:$url|$branch"
+  else
+    echo "ws: $2 has no portable origin or branch, recording as local-only" >&2
+    conf_add "$1" "$2|local-only" comment
+  fi
+}
+
+bootstrap_link() {
+  local dir=$1 name=$2 url=$3 branch=$4 root candidate target=""
+  valid_name "$name"
+  [[ "$name" != .* && "$name" != *.code-workspace ]] || die "reserved project name"
+  portable_origin "$url" || die "invalid link origin for $name"
+  [[ -z "$branch" ]] || git check-ref-format --branch "$branch" >/dev/null || die "invalid branch"
+  if [[ -L "$dir/$name" && -d "$dir/$name" ]]; then
+    [[ $(git -C "$dir/$name" config --local --get remote.origin.url) == "$url" ]] || die "origin mismatch for $name"
+    echo "ws: $name present"
+    return
+  fi
+  [[ ! -e "$dir/$name" && ! -L "$dir/$name" ]] || die "$name already exists"
+  root=$(abs_path "${WS_REPOS_ROOT:-$HOME/repos}")
+  mkdir -p "$root"
+  root=$(realpath "$root")
+  while IFS= read -r -d '' candidate; do
+    candidate=${candidate%/.git}
+    if [[ $(git -C "$candidate" config --local --get remote.origin.url) == "$url" ]]; then
+      target=$candidate
+      break
+    fi
+  done < <(find "$root" -name .git -prune -print0)
+  if [[ -z "$target" ]]; then
+    target="$root/$name"
+    [[ ! -e "$target" && ! -L "$target" ]] || die "$target already exists"
+    git clone ${branch:+-b "$branch"} -- "$url" "$target" || die "clone failed for $name"
+  fi
+  ln -s "$target" "$dir/$name"
+}
 # ---- merged assistant config (.claude / .codex) ------------------------------
 # Link <project>/.claude/<kind>/<item> as .claude/<kind>/<project>--<item>.
 # Links are relative and go through the workspace's own project entry, so they
@@ -1158,6 +1215,8 @@ cmd_add() {
   [[ "$link" != .* && "$link" != *.code-workspace ]] || die "reserved project name"
   [[ ! -e "$WS_ROOT/$1/$link" && ! -L "$WS_ROOT/$1/$link" ]] \
     || die "'$link' already exists in '$1' (give a different linkname)"
+  [[ ! -L "$WS_ROOT/$1" && ! -L "$WS_ROOT/$1/workspace.conf" ]] || die "unsafe manifest path"
+  record_link "$WS_ROOT/$1" "$link" "$target"
   ln -s "$target" "$WS_ROOT/$1/$link"
   echo "$WS_ROOT/$1/$link -> $target"
   sync_one "$1"
@@ -1168,6 +1227,8 @@ cmd_remove() {
   need_ws "$1"
   [[ -n "$2" && "$2" != */* && "$2" != .* ]] || die "invalid link name"
   [[ -L "$WS_ROOT/$1/$2" ]] || die "'$2' is not a symlink in '$1'"
+  [[ ! -L "$WS_ROOT/$1" && ! -L "$WS_ROOT/$1/workspace.conf" ]] || die "unsafe manifest path"
+  conf_del "$WS_ROOT/$1" "$2"
   rm "$WS_ROOT/$1/$2"
   echo "Removed link $2 from $1"
   sync_one "$1"
@@ -1445,9 +1506,17 @@ cmd_bootstrap() {
   [[ $# -eq 1 ]] || die "usage: ws --bootstrap <name>"
   need_ws "$1"
   local dir="$WS_ROOT/$1" e name spec branch src
+  [[ ! -L "$dir" && ! -L "$dir/workspace.conf" ]] || die "unsafe manifest path"
+  if [[ -f "$dir/workspace.conf" ]]; then
+    while IFS= read -r e; do
+      [[ "$e" != "  # local-only: "* ]] || echo "ws: skipping local-only project ${e#*local-only: }" >&2
+    done < "$dir/workspace.conf"
+  fi
   while IFS= read -r e; do
     IFS='|' read -r name spec branch <<<"$e"
-    if [[ "$spec" == worktree:* ]]; then
+    if [[ "$spec" == link:* ]]; then
+      bootstrap_link "$dir" "$name" "${spec#link:}" "$branch"
+    elif [[ "$spec" == worktree:* ]]; then
       src=${spec#worktree:}
       if [[ -e "$dir/$name" ]]; then echo "ws: $name present"; continue; fi
       if ! is_git "$dir/$src"; then
@@ -1463,7 +1532,7 @@ cmd_bootstrap() {
     fi
   done < <(conf_list "$dir")
   sync_one "$1"
-  echo "Bootstrap complete. To re-add symlinked projects, run: ws --add $1 <path>"
+  echo "Bootstrap complete. To re-add unrecorded projects, run: ws --add $1 <path>"
 }
 
 cmd_pull() {
