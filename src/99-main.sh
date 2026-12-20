@@ -43,6 +43,7 @@ case "$opt" in
   --claude) cmd_claude "$@" ;;
   --codex)  cmd_codex "$@" ;;
   --cd)     cmd_cd "$@" ;;
+  --map) cmd_map "$@" ;;
   --clone)  cmd_clone "$@" ;;
   --bootstrap) cmd_bootstrap "$@" ;;
   --pull)   cmd_pull "$@" ;;

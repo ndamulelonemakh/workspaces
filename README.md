@@ -131,6 +131,19 @@ For Git projects, `ws --add` records the origin and branch as `"api|link:git@git
 
 Missing, local or credential-bearing HTTPS origins get a local-only comment and a warning. Bootstrap skips these. Re-add them, non-Git folders and older unrecorded links with `ws --add shop <path>`. `ws --remove` removes the corresponding record.
 
+## Map a workspace
+
+```bash
+ws --map shop                 # claude -p by default
+ws --map shop --agent codex   # overrides WS_MAP_AGENT
+```
+
+Use a current authenticated Claude Code or Codex CLI and Python 3. Only run this on projects you can share with the selected provider. Each project gets one read-only dossier pass, then one workspace pass combines them. This consumes agent usage. Claude uses restricted file tools with MCP disabled. Codex uses its read-only sandbox without user configuration or approvals.
+
+`WORKSPACE.md` describes projects, dependencies, shared contracts and how to run and test each project. Each section has one bullet per project. File references use backticks and start with a project name. Paths must resolve inside that project. Run instructions must match declared package.json scripts, simple Makefile targets or executable scripts in the root (shell scripts), scripts/ or bin/. Other build systems may show “No declared commands”. No cited commands are run. Review the ownership and dependency claims yourself.
+
+Validation failures leave the old map in place. A successful refresh saves the previous file as `WORKSPACE.md.bak.*` and links the map from ws-generated AGENTS.md and CLAUDE.md. Custom guides are left alone.
+
 ## Merged agents, skills, commands, hooks
 
 On every sync, `<project>/.claude/{agents,commands,skills,hooks}/*` is linked as `.claude/<kind>/<project>--<item>` in the workspace, and `<project>/.codex/{agents,skills}/*` the same way under `.codex/`. Start `claude` or `codex` in the workspace directory and you get the union, without name collisions. Links are relative; dead ones are pruned; your own files in those folders are left alone.
@@ -352,6 +365,7 @@ ws --config [root [<dir>|--unset]]
 ws --root <dir> <command> ...
 ws --create <name> [git-url...]
 ws --clone <name> <url> [dir] [-b branch]
+ws --map <name> [--agent claude|codex]
 ws --bootstrap <name>
 ws --pull <name>
 ws --fetch <name>
