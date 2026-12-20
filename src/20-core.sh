@@ -16,7 +16,7 @@ need_ws() {
 
 # Every command, and the ones whose first argument is a workspace (those accept a --list
 # number; PICK_OPTS also show a menu when run with no name at a terminal).
-ALL_OPTS="--setup --config --root --create --add --remove --rename --delete --list --show --sync --open --code --cursor --claude --codex --cd --clone --bootstrap --pull --fetch --status --exec --wt-add --wt-rm --checkpoint --restore --assistants --publish --completion --help"
+ALL_OPTS="--watch --import --setup --config --root --create --add --remove --rename --delete --list --show --sync --open --code --cursor --claude --codex --cd --clone --bootstrap --pull --fetch --status --exec --wt-add --wt-rm --checkpoint --restore --assistants --publish --completion --help"
 NAME_OPTS=" --add --remove --rename --delete --show --sync --open --code --cursor --claude --codex --cd --clone --bootstrap --pull --fetch --status --exec --wt-add --wt-rm --checkpoint --restore --assistants --publish "
 PICK_OPTS=" --open --code --cursor --claude --codex --cd --show --status --pull --fetch "
 # Commands that default to the workspace the shell is in. Not --delete or --rename: they are

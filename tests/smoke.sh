@@ -559,4 +559,59 @@ rm -f "$WS_ROOT/other/other.code-workspace"
 here "$WS_ROOT/cwdt" --sync >/dev/null 2>&1
 [[ ! -e $WS_ROOT/other/other.code-workspace ]] || fail "--sync in cwdt should leave other alone"
 
-echo "ok"
+# VS Code first: preserve JSONC outside folders, even on rename.
+export WS_ROOT="$tmp/editor"
+mkdir "$WS_ROOT"
+loose="$WS_ROOT/shop.code-workspace"
+cat > "$loose" <<'EOF'
+{
+  // preserve this
+  "settings": {"url":"https://test/*x*/", "folders":true,},
+  "folders": [{"path":"../src/api","name":"backend"}, /* comment */ {"path":"../src/web"},],
+  "launch": {"configurations":[]}, "tasks": {}, "extensions": {},
+  "remoteAuthority": "local", "future": 99999999999999999999,
+}
+EOF
+grep -v '^  "folders":' "$loose" > "$tmp/keys"
+"$ws" --import "$loose" >/dev/null
+shop="$WS_ROOT/shop"
+[[ -L "$loose" && -L "$shop/backend" && -L "$shop/web" && -f "$shop/AGENTS.md" ]] || fail import
+"$ws" --sync shop >/dev/null
+"$ws" --add shop "$tmp/src/repo with spaces" third >/dev/null
+"$ws" --remove shop third >/dev/null
+"$ws" --rename shop store >/dev/null
+while IFS= read -r line; do grep -Fxq "$line" "$loose" || fail "lost $line"; done < "$tmp/keys"
+shop="$WS_ROOT/store"
+mkdir "$shop/clone"
+echo safe > "$shop/clone/data"
+echo '{"folders":[{"path":"../../src/api"}]}' > "$loose"
+"$ws" --sync store >/dev/null 2>"$tmp/warning"
+grep -q 'keeping real directory.*clone' "$tmp/warning" || fail "missing clone warning"
+[[ -L "$shop/api" && ! -L "$shop/web" && ! -L "$shop/backend" && -f "$shop/clone/data" ]] || fail reconcile
+for invalid in '{"folders":[' '{"folders":[{"name":"../escape","path":"../../src/api"}]}'; do
+  echo "$invalid" > "$loose"
+  if "$ws" --sync store >/dev/null 2>&1; then fail "unsafe sync"; fi
+  [[ -L "$shop/api" && "$(cat "$loose")" == "$invalid" ]] || fail "failed sync changed data"
+done
+
+if { [[ $(uname) == Darwin ]] && command -v fswatch >/dev/null; } ||
+   { [[ $(uname) == Linux ]] && command -v inotifywait >/dev/null; }; then
+  export WS_ROOT="$tmp/watch"
+  mkdir "$WS_ROOT"
+  "$ws" --watch >"$tmp/watch.log" 2>&1 &
+  watcher=$!
+  trap 'kill "$watcher" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+  sleep 1
+  loose="$WS_ROOT/live.code-workspace"
+  echo '{"folders":[{"path":"../src/api"},{"path":"../src/web"}]}' > "$loose"
+  sleep 3
+  [[ -L "$loose" && -L "$WS_ROOT/live/api" && -L "$WS_ROOT/live/web" ]] || { cat "$tmp/watch.log"; fail "watch import"; }
+  echo '{"folders":[{"path":"../../src/web"},{"path":"../../src/repo with spaces","name":"third"}]}' > "$loose"
+  sleep 4
+  [[ -L "$WS_ROOT/live/third" && ! -L "$WS_ROOT/live/api" ]] || fail "watch edit"
+  [[ $(grep -c 'updated .*live.code-workspace' "$tmp/watch.log") == 2 ]] || fail "watch loop"
+  kill "$watcher"
+  wait "$watcher" || true
+  trap 'rm -rf "$tmp"' EXIT
+fi
+echo ok

@@ -8,33 +8,7 @@ write_projects() {
 write_code_workspace() {
   local ws_name=$1 dir=$2 tsv=$3
   local file="$dir/$ws_name.code-workspace"
-  local names=() paths=() name path i comma
-  while IFS=$'\t' read -r name path || [[ -n "${name:-}" ]]; do
-    [[ -n "${name:-}" && -n "${path:-}" ]] || continue
-    names+=("$name")
-    paths+=("$path")
-  done < "$tsv"
-  if [[ ${#names[@]} -eq 0 ]]; then
-    names+=("$ws_name")
-    paths+=("$(realpath "$dir")")
-  fi
-  {
-    printf '{\n  "folders": [\n'
-    for i in "${!names[@]}"; do
-      comma=","
-      [[ $i -eq $((${#names[@]} - 1)) ]] && comma=""
-      printf '    { "name": "%s", "path": "%s" }%s\n' \
-        "$(json_escape "${names[$i]}")" \
-        "$(json_escape "${paths[$i]}")" \
-        "$comma"
-    done
-    printf '  ],\n'
-    printf '  "settings": {\n'
-    printf '    "git.autoRepositoryDetection": true,\n'
-    printf '    "git.repositoryScanMaxDepth": 1\n'
-    printf '  }\n'
-    printf '}\n'
-  } > "$file"
+  vscode write "$file" "$tsv" "${4:-}"
 }
 
 write_claude_settings() {

@@ -9,7 +9,7 @@
 ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)
 ![Bash 3.2+](https://img.shields.io/badge/bash-3.2%2B-4EAA25?logo=gnubash&logoColor=white)
 
-**Group your repos into one workspace, then open it in VS Code, Cursor, Claude Code or Codex with every repo in reach.** A single bash file, no dependencies.
+**Group your repos into one workspace, then open it in VS Code, Cursor, Claude Code or Codex with every repo in reach.** One Bash file with Python 3 for workspace sync.
 
 - **One workspace, any editor:** link repos you already have or clone new ones; `ws` writes the VS Code / Cursor multi-root file and the Claude Code config.
 - **Worktrees across repos:** one command per feature branch, in every repo.
@@ -33,7 +33,7 @@ Homebrew:
 brew install RaviDasari/tap/ws
 ```
 
-Or from source. Requires bash and `realpath`. Clone, worktree, and publish features also need `git` (and `gh` for `--publish` without a url).
+Or from source. Requires Bash, `python3` and `realpath`. Clone, worktree, and publish features also need `git` (and `gh` for `--publish` without a url).
 
 ```bash
 git clone https://github.com/ndamulelonemakh/workspaces.git
@@ -222,6 +222,36 @@ ws --status shop --json | jq '.[] | select(.merged) | .name'
 claude plugin marketplace add RaviDasari/workspaces && claude plugin install ws-skill@ws
 ```
 
+## VS Code first
+
+Choose a trusted, private root. Every local folder in a saved workspace becomes available
+to both assistants, including its shared skills and hooks.
+
+```bash
+ws --config root ~/projects/workspaces
+ws --setup
+brew install fswatch             # Linux users install inotify-tools instead
+ws --watch --install
+ws --watch --status
+```
+
+In VS Code, add your folders and choose **File → Save Workspace As…**. Save as
+`~/projects/workspaces/shop.code-workspace`. Keep the window open. Within a few seconds
+`ws --list` shows `shop`. Run `ws --claude shop` or `ws --codex shop` from a terminal.
+Adding or removing folders in VS Code updates project links automatically. Real directories,
+including clones and worktrees, stay in place with a warning.
+
+Use `ws --import ./existing.code-workspace [name]` to adopt a file from elsewhere.
+Relative paths resolve from that file. The original becomes a symlink to the copy inside
+the workspace. Only `folders` is regenerated. Comments, settings, tasks and launch
+configurations outside that array stay intact. Use existing local paths and unique names.
+
+Run `ws --watch` in the foreground or use the per-user launchd or systemd service above.
+The service remembers the executable and root used at installation. Run
+`ws --watch --uninstall` before changing either. See `.ws/watch.log` under the root on
+macOS or `journalctl --user -u local.ws.watch` on Linux. Without a watcher, run
+`ws --sync shop` after editing the file. Python 3 is required (included with Xcode CLT).
+
 ## VS Code and Cursor
 
 Both editors open the same file:
@@ -235,7 +265,7 @@ That runs `code` or `cursor` on `<workspace>/shop.code-workspace`. Set `WS_CODE_
 
 Open that file with **File → Open Workspace from File…**. Opening the symlink folder instead shows a single directory and, in Source Control, no repository for the linked projects.
 
-The workspace file stores absolute paths. After you move a project, run `ws --sync shop`.
+The workspace file stores absolute paths. After you move a project, update its path in the file and run `ws --sync shop`.
 
 ## Claude Code
 
@@ -339,6 +369,8 @@ ws --delete <name>
 ws --list [--json]
 ws --show <name> [--json]
 ws --sync [name]
+ws --import <file.code-workspace> [name]
+ws --watch [--install|--uninstall|--status]
 ws --open <name>          # herdr, or tmux
 ws --code <name>
 ws --cursor <name>
@@ -408,7 +440,7 @@ The symlink folder is for the shell. Editors and Claude Code do not treat that f
 | `CLAUDE.md`, `AGENTS.md`, `README.md` | Written once, then yours. |
 | `.gitignore` | Regenerated, so the workspace shell can be its own git repo that never tracks project contents. |
 
-Everything except the three docs is rewritten by `--add`, `--remove`, `--rename`, `--sync`, `--code`, `--cursor`, `--claude`, and `--codex`. Edit the symlink list, not the generated files.
+The three docs and editor keys outside `folders` are preserved. Generated metadata is refreshed by `--add`, `--remove`, `--rename`, `--sync`, `--code`, `--cursor`, `--claude`, and `--codex`. Edit membership in VS Code or use `--add` and `--remove`.
 
 ## Development
 
