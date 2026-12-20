@@ -69,6 +69,9 @@ terminal to pick from a menu.
   --delete <name>                 Delete a workspace (symlinks and generated configs only)
   --list [--json]                 List all workspaces, numbered
   --show <name> [--json]          Show the entries in a workspace (broken links flagged)
+  --import <file> [name]          Adopt a saved .code-workspace and link its original path
+  --watch [--install|--uninstall|--status]
+                                  Watch for VS Code saves or manage the user service
   --sync [name]                   Regenerate editor and Claude configs (every workspace if omitted)
   --open <name>                   Open workspace in herdr (if installed), else tmux
   --code <name>                   Open the multi-root workspace in VS Code
@@ -113,7 +116,7 @@ Clone-based workspaces (record repos in workspace.conf, rebuild anywhere):
 Generated inside each workspace (overwritten by --add, --remove, --rename, --sync,
 --code, --cursor, --claude, and --codex):
 
-  <name>.code-workspace           VS Code and Cursor. Folders use real paths so Git
+  <name>.code-workspace           Only folders change. Paths are absolute so Git
                                   is detected. Open this file, not the symlink folder.
   .claude/settings.local.json     permissions.additionalDirectories, so a plain
                                   "claude" started in the workspace can read projects.
@@ -179,7 +182,7 @@ need_ws() {
 
 # Every command, and the ones whose first argument is a workspace (those accept a --list
 # number; PICK_OPTS also show a menu when run with no name at a terminal).
-ALL_OPTS="--setup --config --root --create --add --remove --rename --delete --list --show --sync --open --code --cursor --claude --codex --cd --clone --bootstrap --pull --fetch --status --exec --wt-add --wt-rm --checkpoint --restore --assistants --publish --completion --help"
+ALL_OPTS="--watch --import --setup --config --root --create --add --remove --rename --delete --list --show --sync --open --code --cursor --claude --codex --cd --clone --bootstrap --pull --fetch --status --exec --wt-add --wt-rm --checkpoint --restore --assistants --publish --completion --help"
 NAME_OPTS=" --add --remove --rename --delete --show --sync --open --code --cursor --claude --codex --cd --clone --bootstrap --pull --fetch --status --exec --wt-add --wt-rm --checkpoint --restore --assistants --publish "
 PICK_OPTS=" --open --code --cursor --claude --codex --cd --show --status --pull --fetch "
 # Commands that default to the workspace the shell is in. Not --delete or --rename: they are
@@ -292,6 +295,257 @@ collect_projects() {
   done < <(find "$dir" -mindepth 1 -maxdepth 1 \( -type d -o -type l \) | sort)
 }
 
+# Keep the JSONC reader in the distributed single-file executable.
+vscode() {
+  command -v python3 >/dev/null || die "python3 is required for VS Code sync (install Python 3 or Xcode Command Line Tools)"
+  local runner=(python3)
+  if [[ "$1" == watch ]]; then runner=(exec python3); fi
+  "${runner[@]}" -I - "$@" <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+def parse(text):
+    # Mask comments and trailing commas without changing offsets. Let the
+    # JSON decoder consume strings (including escapes) and validate syntax.
+    chars = list(text)
+    i, previous, before = 0, None, None
+    while i < len(text):
+        if text.startswith('//', i) or text.startswith('/*', i):
+            if text[i+1] == '/':
+                end = text.find('\n', i)
+                if end < 0:
+                    end = len(text)
+            else:
+                end = text.index('*/', i+2) + 2
+            chars[i:end] = ' ' * (end-i)
+            i = end
+            continue
+        if text[i] in ']}' and previous is not None and text[previous] == ',':
+            if before is None or text[before] in '[{,:':
+                raise ValueError('unexpected comma')
+            chars[previous] = ' '
+        if not text[i].isspace():
+            before, previous = previous, i
+        if text[i] == '"':
+            _, i = json.decoder.scanstring(text, i+1)
+        else:
+            i += 1
+    clean = ''.join(chars)
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError('duplicate JSON key')
+        return result
+
+    data = json.loads(clean, object_pairs_hook=unique)
+    if not isinstance(data, dict) or not isinstance(data.get('folders'), list):
+        raise ValueError('expected a folders array')
+    # Locate exactly the top-level value, including when nested keys share its name.
+    decoder = json.JSONDecoder()
+    pos = clean.index('{') + 1
+    span = None
+    for _ in data:
+        while clean[pos] in ' \t\r\n,':
+            pos += 1
+        key, pos = decoder.raw_decode(clean, pos)
+        pos = clean.index(':', pos) + 1
+        while clean[pos].isspace():
+            pos += 1
+        start = pos
+        _, pos = decoder.raw_decode(clean, pos)
+        if key == 'folders':
+            span = start, pos
+    return data['folders'], span
+
+def replace(path, content):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        tmp.write(content)
+    try:
+        os.replace(tmp.name, path)
+    finally:
+        if os.path.exists(tmp.name):
+            os.unlink(tmp.name)
+
+def digest(folders):
+    return hashlib.sha256(json.dumps(folders, sort_keys=True).encode()).hexdigest()
+
+def projects(folders, base, directory):
+    wanted = {}
+    for item in folders:
+        path = item.get('path') if isinstance(item, dict) else None
+        if not isinstance(path, str) or not path:
+            raise ValueError('each folder needs a local path')
+        candidate = base / path
+        # VS Code can still be editing through the original loose link.
+        alias = directory.with_suffix(directory.suffix + '.code-workspace')
+        if not candidate.exists() and alias.is_symlink() and alias.resolve() == directory / alias.name:
+            candidate = alias.parent / path
+        target = candidate.resolve(strict=True)
+        if target == directory.resolve():
+            continue  # older ws versions emitted a placeholder for empty workspaces
+        name = item.get('name', target.name)
+        if (not isinstance(name, str) or not name or '/' in name or name.startswith('.')
+                or name.lower() in ('workspace.conf', 'agents.md', 'claude.md', 'readme.md')
+                or name.endswith('.code-workspace') or not target.is_dir()
+                or any(ord(c) < 32 for c in name + str(target))):
+            raise ValueError('invalid project name or directory')
+        if name.casefold() in {n.casefold() for n in wanted} or target in wanted.values():
+            raise ValueError('duplicate project name or target')
+        link = directory / name
+        if link.is_symlink() and not link.is_dir():
+            raise ValueError('link conflicts with ' + str(link))
+        if link.exists() and not link.is_symlink() and link.resolve() != target:
+            raise ValueError('refusing to replace ' + str(link))
+        wanted[name] = target
+    return wanted
+
+def reconcile(directory, wanted):
+    for link in directory.iterdir():
+        if link.name.startswith('.') or link.name.endswith('.code-workspace') or not link.is_dir():
+            continue
+        if link.name in wanted and link.resolve() == wanted[link.name]:
+            continue
+        if link.is_symlink():
+            link.unlink()
+        else:
+            print('ws: keeping real directory', link, file=sys.stderr)
+    for name, target in wanted.items():
+        link = directory / name
+        if not link.exists():
+            link.symlink_to(target)
+
+def watch(root, executable, monitor):
+    import select
+    import signal
+    import subprocess
+    import time
+
+    def stop(*_):
+        raise SystemExit
+
+    signal.signal(signal.SIGTERM, stop)
+    command = [executable, '--root', str(root)]
+    if monitor == 'fswatch':
+        events = [monitor, '-r', '-l', '0.2', '-e', '.*', '-i', r'\.code-workspace$', str(root)]
+    else:
+        events = [monitor, '-mq', '-r', '-e', 'close_write,moved_to,create',
+                  '--include', r'\.code-workspace$', str(root)]
+    process = subprocess.Popen(events, stdout=subprocess.PIPE)
+    seen = {}
+    try:
+        # Scan once after startup too. Never follow loose links or descend into projects.
+        while True:
+            time.sleep(0.8)
+            current = {}
+            for entry in root.iterdir():
+                if entry.name.startswith('.') or entry.is_symlink():
+                    continue
+                loose = entry.is_file() and entry.suffix == '.code-workspace'
+                file = entry if loose else entry / (entry.name + '.code-workspace')
+                if file.is_symlink() or not file.is_file():
+                    continue
+                try:
+                    info = file.stat()
+                    current[file] = (info.st_ino, info.st_mtime_ns, info.st_size)
+                    if seen.get(file) == current[file]:
+                        continue
+                    if loose:
+                        subprocess.run(command + ['--import', str(file)])
+                    elif run('changed', file):
+                        subprocess.run(command + ['--sync', entry.name])
+                except (OSError, ValueError) as error:
+                    print('ws:', file, error, file=sys.stderr)
+            seen = current
+            select.select([process.stdout], [], [])
+            if not os.read(process.stdout.fileno(), 65536):
+                sys.exit('ws: ' + monitor + ' stopped')
+    finally:
+        process.terminate()
+        process.wait()
+
+def run(action, file, *args):
+    file = Path(file)
+    if action == 'watch':
+        return watch(file, *args)
+    directory = file.parent
+    source = Path(args[0]) if action == 'import' else file
+    if source.is_symlink() or directory.is_symlink():
+        raise ValueError('refusing symlink: ' + str(source))
+    stamp = directory / '.ws/folders.sha256'
+    if source.exists():
+        original = source.read_bytes()
+        encoding = 'utf-8-sig' if original.startswith(b'\xef\xbb\xbf') else 'utf-8'
+        text = original.decode(encoding)
+        folders, (start, end) = parse(text)
+    elif action == 'write':
+        folders = None
+    else:
+        raise ValueError('workspace file missing')
+    if action == 'changed':
+        return not (stamp.is_file() and stamp.read_text() == digest(folders))
+    if action == 'write':
+        rows = Path(args[0]).read_text().splitlines()
+        output = [dict(zip(('name','path'), row.split('\t'))) for row in rows]
+        if folders is not None:
+            # Keep editor order stable when new links appear or the workspace moves.
+            order = {item.get('name', ''): i for i, item in enumerate(folders)
+                     if isinstance(item, dict) and isinstance(item.get('name'), str)}
+            output.sort(key=lambda item: order.get(item['name'], len(folders)))
+            if len(args) > 1 and args[1] and args[1] != digest(folders):
+                raise ValueError('folders changed during sync, retry')
+        if folders is None:
+            data = dict(folders=output, settings={'git.autoRepositoryDetection': True,
+                                                  'git.repositoryScanMaxDepth': 1})
+            replace(file, (json.dumps(data, indent=2)+'\n').encode())
+        elif folders != output:
+            if file.read_bytes() != original:
+                raise ValueError('workspace changed during sync, retry')
+            content = text[:start] + json.dumps(output, indent=2) + text[end:]
+            replace(file, content.encode(encoding))
+        replace(stamp, digest(output).encode())
+        return
+    wanted = projects(folders, source.parent, directory)
+    if action == 'import':
+        directory.mkdir()
+        # Absolute paths work through both the original link and canonical file.
+        output = [dict(name=k, path=str(v)) for k,v in wanted.items()]
+        content = text[:start] + json.dumps(output, indent=2) + text[end:]
+        replace(file, content.encode(encoding))
+        if source.read_bytes() != original:
+            raise ValueError('workspace changed during import')
+        with tempfile.TemporaryDirectory(dir=source.parent) as staging:
+            alias = Path(staging) / 'link'
+            alias.symlink_to(file)
+            os.replace(alias, source)
+        (directory / '.ws').mkdir()
+        (directory / '.ws/original').write_text(str(source))
+    reconcile(directory, wanted)
+    if action == 'reconcile':
+        print(digest(folders))
+
+try:
+    run(*sys.argv[1:])
+except (ValueError, OSError, RuntimeError) as error:
+    sys.exit('ws: ' + str(error))
+PY
+}
+
+cmd_import() {
+  [[ $# -ge 1 && $# -le 2 && "$1" == *.code-workspace && -f "$1" ]] ||
+    die "usage: ws --import <file.code-workspace> [name]"
+  local file name
+  file=$(abs_path "$1")
+  name=${file##*/}
+  name=${2:-${name%.code-workspace}}
+  valid_name "$name"
+  [[ "$name" != .* ]] || die "hidden workspace name"
+  vscode import "$WS_ROOT/$name/$name.code-workspace" "$file"
+  sync_one "$name"
+}
 write_projects() {
   local dir=$1 tsv=$2 tmp
   tmp=$(mktemp)
@@ -302,33 +556,7 @@ write_projects() {
 write_code_workspace() {
   local ws_name=$1 dir=$2 tsv=$3
   local file="$dir/$ws_name.code-workspace"
-  local names=() paths=() name path i comma
-  while IFS=$'\t' read -r name path || [[ -n "${name:-}" ]]; do
-    [[ -n "${name:-}" && -n "${path:-}" ]] || continue
-    names+=("$name")
-    paths+=("$path")
-  done < "$tsv"
-  if [[ ${#names[@]} -eq 0 ]]; then
-    names+=("$ws_name")
-    paths+=("$(realpath "$dir")")
-  fi
-  {
-    printf '{\n  "folders": [\n'
-    for i in "${!names[@]}"; do
-      comma=","
-      [[ $i -eq $((${#names[@]} - 1)) ]] && comma=""
-      printf '    { "name": "%s", "path": "%s" }%s\n' \
-        "$(json_escape "${names[$i]}")" \
-        "$(json_escape "${paths[$i]}")" \
-        "$comma"
-    done
-    printf '  ],\n'
-    printf '  "settings": {\n'
-    printf '    "git.autoRepositoryDetection": true,\n'
-    printf '    "git.repositoryScanMaxDepth": 1\n'
-    printf '  }\n'
-    printf '}\n'
-  } > "$file"
+  vscode write "$file" "$tsv" "${4:-}"
 }
 
 write_claude_settings() {
@@ -695,10 +923,19 @@ sync_one() {
   local name=$1 dir tsv
   need_ws "$name"
   dir="$WS_ROOT/$name"
+  local path expected=""
+  for path in "$dir" "$dir"/{.ws,.claude,.codex,.gitignore,workspace.conf,CLAUDE.md,AGENTS.md,README.md} \
+    "$dir"/.ws/{claude.sh,projects.tsv,generated-claude-settings} "$dir"/.claude/settings.local.json \
+    "$dir"/.{claude,codex}/{agents,commands,skills,hooks}; do
+    [[ ! -L "$path" ]] || die "refusing symlink $path"
+  done
+  if [[ ${2:-} == reconcile && -f "$dir/$name.code-workspace" ]]; then
+    expected=$(vscode reconcile "$dir/$name.code-workspace")
+  fi
   mkdir -p "$dir/.ws"
   tsv="$dir/.ws/projects.tsv"
   write_projects "$dir" "$tsv"
-  write_code_workspace "$name" "$dir" "$tsv"
+  write_code_workspace "$name" "$dir" "$tsv" "$expected"
   write_claude_settings "$dir" "$tsv"
   write_claude_launcher "$dir"
   write_codex_launcher "$dir"
@@ -713,13 +950,103 @@ open_editor() {
   local bin=$1 name=$2 file
   [[ $# -eq 2 ]] || die "usage: ws --code|--cursor <name>"
   need_ws "$name"
-  sync_one "$name" >/dev/null
+  sync_one "$name" reconcile >/dev/null
   file="$WS_ROOT/$name/$name.code-workspace"
   command -v "$bin" >/dev/null 2>&1 || die "$bin not on PATH (open $file yourself)"
   echo "ws: $bin $file"
   "$bin" "$file"
 }
 
+
+cmd_watch() {
+  local label=local.ws.watch unit domain monitor executable
+  [[ $# -le 1 ]] || die "usage: ws --watch [--install|--uninstall|--status]"
+  case "$(uname -s)" in
+    Darwin)
+      monitor=fswatch
+      domain="gui/$(id -u)"
+      unit="$HOME/Library/LaunchAgents/$label.plist" ;;
+    Linux)
+      monitor=inotifywait
+      unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$label.service" ;;
+    *) die "watch requires macOS or Linux" ;;
+  esac
+  case "${1:-}" in
+    --status)
+      if [[ "$monitor" == fswatch ]]; then
+        launchctl print "$domain/$label" || die "watch service inactive"
+      else
+        systemctl --user status "$label.service"
+      fi
+      return ;;
+    --uninstall)
+      [[ -f "$unit" && ! -L "$unit" ]] || die "no watch service at $unit"
+      grep -Fq 'Watch VS Code workspaces' "$unit" || die "refusing unrelated service file"
+      if [[ "$monitor" == fswatch ]]; then
+        if launchctl print "$domain/$label" >/dev/null 2>&1; then
+          launchctl bootout "$domain/$label"
+          # bootout returns while launchd can still report the old job.
+          local tries=0
+          while launchctl print "$domain/$label" >/dev/null 2>&1; do
+            tries=$((tries + 1))
+            [[ $tries -lt 100 ]] || die "watch service is still stopping"
+            sleep 0.1
+          done
+        fi
+      else
+        systemctl --user disable --now "$label.service"
+      fi
+      rm "$unit"
+      if [[ "$monitor" != fswatch ]]; then systemctl --user daemon-reload; fi
+      return ;;
+    --install|"") ;;
+    *) die "usage: ws --watch [--install|--uninstall|--status]" ;;
+  esac
+  [[ -d "$WS_ROOT" ]] || die "$WS_ROOT missing; run: ws --setup"
+  command -v python3 >/dev/null || die "watch requires python3"
+  command -v "$monitor" >/dev/null || die "install $monitor (brew install fswatch on macOS, install inotify-tools on Linux)"
+  executable=$(realpath "$0")
+  if [[ $# -eq 0 ]]; then
+    vscode watch "$WS_ROOT" "$executable" "$monitor"
+    return
+  fi
+  [[ ! -L "$WS_ROOT/.ws" && ! -L "$WS_ROOT/.ws/watch.log" ]] || die "unsafe watch log path"
+  mkdir -p "$(dirname "$unit")" "$WS_ROOT/.ws"
+  python3 -I - "$unit" "$label" "$executable" "$WS_ROOT" "$(dirname "$(command -v "$monitor")")" "$(dirname "$(command -v python3)")" <<'PY'
+import plistlib
+import sys
+
+unit, label, executable, root, monitor, python = sys.argv[1:]
+path = ':'.join([monitor, python, '/usr/local/bin', '/usr/bin', '/bin'])
+args = [executable, '--root', root, '--watch']
+log = root + '/.ws/watch.log'
+if unit.endswith('.plist'):
+    content = plistlib.dumps(dict(Label=label, ProgramArguments=args, KeepAlive=True,
+                                 ProcessType='Background', Comment='Watch VS Code workspaces',
+                                 EnvironmentVariables={'PATH': path},
+                                 StandardOutPath=log, StandardErrorPath=log))
+else:
+    def quote(value):
+        if '\n' in value or '\r' in value:
+            sys.exit('ws: invalid service path')
+        return '"' + value.replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%') + '"'
+    content = ('[Unit]\nDescription=Watch VS Code workspaces\n[Service]\n'
+               'Environment=' + quote('PATH=' + path) + '\nExecStart=:' +
+               ' '.join(map(quote, args)) + '\nRestart=always\nRestartSec=3\n'
+               '[Install]\nWantedBy=default.target\n').encode()
+try:
+    with open(unit, 'xb') as out:
+        out.write(content)
+except FileExistsError:
+    sys.exit('ws: service already exists, uninstall first')
+PY
+  if [[ "$monitor" == fswatch ]]; then
+    launchctl bootstrap "$domain" "$unit"
+  else
+    systemctl --user daemon-reload
+    systemctl --user enable --now "$label.service"
+  fi
+}
 cmd_setup() {
   if [[ -d "$WS_ROOT" && -w "$WS_ROOT" ]]; then
     echo "$WS_ROOT already set up."
@@ -790,11 +1117,12 @@ cmd_create() {
 cmd_add() {
   [[ $# -ge 2 && $# -le 3 ]] || die "usage: ws --add <name> <path> [linkname]"
   need_ws "$1"
-  [[ -e "$2" ]] || die "path '$2' does not exist"
+  [[ -d "$2" ]] || die "path '$2' does not exist"
   local target link
   target="$(realpath "$2")"
   link="${3:-$(basename "$target")}"
   valid_name "$link"
+  [[ "$link" != .* && "$link" != *.code-workspace ]] || die "reserved project name"
   [[ ! -e "$WS_ROOT/$1/$link" && ! -L "$WS_ROOT/$1/$link" ]] \
     || die "'$link' already exists in '$1' (give a different linkname)"
   ln -s "$target" "$WS_ROOT/$1/$link"
@@ -805,7 +1133,7 @@ cmd_add() {
 cmd_remove() {
   [[ $# -eq 2 ]] || die "usage: ws --remove <name> <linkname>"
   need_ws "$1"
-  valid_name "$2"
+  [[ -n "$2" && "$2" != */* && "$2" != .* ]] || die "invalid link name"
   [[ -L "$WS_ROOT/$1/$2" ]] || die "'$2' is not a symlink in '$1'"
   rm "$WS_ROOT/$1/$2"
   echo "Removed link $2 from $1"
@@ -817,8 +1145,17 @@ cmd_rename() {
   need_ws "$1"
   valid_name "$2"
   [[ ! -e "$WS_ROOT/$2" ]] || die "'$2' already exists"
+  local old="$WS_ROOT/$1/$1.code-workspace" new="$WS_ROOT/$2/$2.code-workspace" alias
+  [[ ! -e "$WS_ROOT/$1/$2.code-workspace" && ! -L "$WS_ROOT/$1/$2.code-workspace" ]] || die "workspace file exists"
+  sync_one "$1" reconcile >/dev/null
   mv "$WS_ROOT/$1" "$WS_ROOT/$2"
-  rm -f "$WS_ROOT/$2/$1.code-workspace"
+  mv "$WS_ROOT/$2/$1.code-workspace" "$new"
+  if [[ -f "$WS_ROOT/$2/.ws/original" ]]; then
+    alias=$(cat "$WS_ROOT/$2/.ws/original")
+    if [[ -L "$alias" && "$(readlink "$alias")" == "$old" ]]; then
+      ln -sfn "$new" "$alias"
+    fi
+  fi
   echo "Renamed $1 -> $2"
   sync_one "$2"
 }
@@ -848,6 +1185,9 @@ cmd_delete() {
   [[ $# -eq 1 ]] || die "usage: ws --delete <name>"
   need_ws "$1"
   local dir="$WS_ROOT/$1" entry
+  if [[ -f "$dir/.ws/original" && -e "$dir/$1.code-workspace" ]]; then
+    die "move the imported workspace file to safety before deleting '$1'"
+  fi
   while IFS= read -r entry; do
     [[ -n "$entry" ]] || continue
     [[ -L "$entry" ]] && continue
@@ -952,7 +1292,7 @@ cmd_show() {
 cmd_sync() {
   [[ $# -le 1 ]] || die "usage: ws --sync [name]"
   if [[ $# -eq 1 ]]; then
-    sync_one "$1"
+    sync_one "$1" reconcile
     return
   fi
   [[ -d "$WS_ROOT" ]] || die "$WS_ROOT missing; run: ws --setup"
@@ -960,7 +1300,7 @@ cmd_sync() {
   for d in "$WS_ROOT"/*/; do
     [[ -d "$d" ]] || continue
     found=1
-    sync_one "$(basename "$d")"
+    sync_one "$(basename "$d")" reconcile
   done
   [[ "$found" -eq 1 ]] || echo "ws: no workspaces in $WS_ROOT"
 }
@@ -998,7 +1338,7 @@ cmd_claude() {
   local name=$1
   shift
   need_ws "$name"
-  sync_one "$name" >/dev/null
+  sync_one "$name" reconcile >/dev/null
   exec "$WS_ROOT/$name/.ws/claude.sh" "$@"
 }
 
@@ -1006,7 +1346,7 @@ cmd_codex() {
   [[ $# -ge 1 ]] || die "usage: ws --codex <name> [--repo <link>] [--] [codex args...]"
   local name=$1 launcher="$WS_ROOT/$1/.ws/codex.sh"
   shift
-  sync_one "$name" >/dev/null
+  sync_one "$name" reconcile >/dev/null
   is_generated_codex_launcher "$launcher" || die "move $launcher aside before launching Codex"
   exec "$launcher" "$@"
 }
@@ -1676,7 +2016,14 @@ _ws() {
   esac
   if [[ "$NAME_OPTS" == *" \$cmd "* ]]; then
     if [[ \$COMP_CWORD -eq 2 ]]; then
-      COMPREPLY=(\$(compgen -W "\$(ls "\$root" 2>/dev/null)" -- "\$cur")); return
+      [[ -n "\$root" ]] || return 0
+      local dir name
+      for dir in "\$root"/*/; do
+        [[ -d "\$dir" ]] || continue
+        name=\${dir%/}; name=\${name##*/}
+        [[ "\$name" == "\$cur"* ]] && COMPREPLY+=("\$name")
+      done
+      return 0
     fi
     local ws=\${COMP_WORDS[2]}
     case "\$cmd" in
@@ -1715,7 +2062,13 @@ _ws() {
   esac
   if [[ "$NAME_OPTS" == *" \$cmd "* ]]; then
     if (( CURRENT == 3 )); then
-      compadd -- \${(f)"\$(ls "\$root" 2>/dev/null)"}
+      [[ -n "\$root" ]] || return 0
+      local dir
+      local -a names
+      for dir in "\$root"/*(N-/); do
+        names+=("\${dir:t}")
+      done
+      compadd -- "\${names[@]}"
       return
     fi
     local ws=\$words[3]
@@ -1745,7 +2098,11 @@ completion_fish() {
   cat <<EOS
 # fish completion for ws. Save as ~/.config/fish/completions/ws.fish:  ws --completion fish > ~/.config/fish/completions/ws.fish
 function __ws_workspaces
-    ls (command ws --config root 2>/dev/null) 2>/dev/null
+    set -l root (command ws --config root 2>/dev/null)
+    test -n "\$root"; or return
+    for dir in "\$root"/*
+        test -d "\$dir"; and basename -- "\$dir"
+    end
 end
 function __ws_projects
     set -l ws (commandline -opc)[3]
@@ -1764,7 +2121,7 @@ EOS
     printf 'complete -c ws -n "test (count (commandline -opc)) -eq 1" -a %s\n' "$o"
   done
   cat <<'EOS'
-complete -c ws -n '__ws_at_name' -a '(__ws_workspaces)'
+complete -c ws -f -n '__ws_at_name' -a '(__ws_workspaces)'
 complete -c ws -n 'test (count (commandline -opc)) -ge 3; and contains -- (commandline -opc)[2] --remove --claude --codex' -a '(__ws_projects)'
 complete -c ws -n 'test (count (commandline -opc)) -ge 3; and contains -- (commandline -opc)[2] --wt-add' -a '(__ws_projects) --run --copy'
 complete -c ws -n 'test (count (commandline -opc)) -ge 3; and contains -- (commandline -opc)[2] --wt-rm' -a '(__ws_projects) --delete-branch'
@@ -1802,6 +2159,8 @@ if [[ "$NAME_OPTS" == *" $opt "* ]]; then
   fi
 fi
 case "$opt" in
+  --import) cmd_import "$@" ;;
+  --watch)  cmd_watch "$@" ;;
   --setup)  cmd_setup "$@" ;;
   --config) cmd_config "$@" ;;
   --create) cmd_create "$@" ;;

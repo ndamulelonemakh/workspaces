@@ -103,10 +103,19 @@ sync_one() {
   local name=$1 dir tsv
   need_ws "$name"
   dir="$WS_ROOT/$name"
+  local path expected=""
+  for path in "$dir" "$dir"/{.ws,.claude,.codex,.gitignore,workspace.conf,CLAUDE.md,AGENTS.md,README.md} \
+    "$dir"/.ws/{claude.sh,projects.tsv,generated-claude-settings} "$dir"/.claude/settings.local.json \
+    "$dir"/.{claude,codex}/{agents,commands,skills,hooks}; do
+    [[ ! -L "$path" ]] || die "refusing symlink $path"
+  done
+  if [[ ${2:-} == reconcile && -f "$dir/$name.code-workspace" ]]; then
+    expected=$(vscode reconcile "$dir/$name.code-workspace")
+  fi
   mkdir -p "$dir/.ws"
   tsv="$dir/.ws/projects.tsv"
   write_projects "$dir" "$tsv"
-  write_code_workspace "$name" "$dir" "$tsv"
+  write_code_workspace "$name" "$dir" "$tsv" "$expected"
   write_claude_settings "$dir" "$tsv"
   write_claude_launcher "$dir"
   write_codex_launcher "$dir"
@@ -121,7 +130,7 @@ open_editor() {
   local bin=$1 name=$2 file
   [[ $# -eq 2 ]] || die "usage: ws --code|--cursor <name>"
   need_ws "$name"
-  sync_one "$name" >/dev/null
+  sync_one "$name" reconcile >/dev/null
   file="$WS_ROOT/$name/$name.code-workspace"
   command -v "$bin" >/dev/null 2>&1 || die "$bin not on PATH (open $file yourself)"
   echo "ws: $bin $file"

@@ -25,6 +25,8 @@ if [[ "$NAME_OPTS" == *" $opt "* ]]; then
   fi
 fi
 case "$opt" in
+  --import) cmd_import "$@" ;;
+  --watch)  cmd_watch "$@" ;;
   --setup)  cmd_setup "$@" ;;
   --config) cmd_config "$@" ;;
   --create) cmd_create "$@" ;;

@@ -19,6 +19,9 @@ terminal to pick from a menu.
   --delete <name>                 Delete a workspace (symlinks and generated configs only)
   --list [--json]                 List all workspaces, numbered
   --show <name> [--json]          Show the entries in a workspace (broken links flagged)
+  --import <file> [name]          Adopt a saved .code-workspace and link its original path
+  --watch [--install|--uninstall|--status]
+                                  Watch for VS Code saves or manage the user service
   --sync [name]                   Regenerate editor and Claude configs (every workspace if omitted)
   --open <name>                   Open workspace in herdr (if installed), else tmux
   --code <name>                   Open the multi-root workspace in VS Code
@@ -63,7 +66,7 @@ Clone-based workspaces (record repos in workspace.conf, rebuild anywhere):
 Generated inside each workspace (overwritten by --add, --remove, --rename, --sync,
 --code, --cursor, --claude, and --codex):
 
-  <name>.code-workspace           VS Code and Cursor. Folders use real paths so Git
+  <name>.code-workspace           Only folders change. Paths are absolute so Git
                                   is detected. Open this file, not the symlink folder.
   .claude/settings.local.json     permissions.additionalDirectories, so a plain
                                   "claude" started in the workspace can read projects.

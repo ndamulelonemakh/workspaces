@@ -30,7 +30,14 @@ _ws() {
   esac
   if [[ "$NAME_OPTS" == *" \$cmd "* ]]; then
     if [[ \$COMP_CWORD -eq 2 ]]; then
-      COMPREPLY=(\$(compgen -W "\$(ls "\$root" 2>/dev/null)" -- "\$cur")); return
+      [[ -n "\$root" ]] || return 0
+      local dir name
+      for dir in "\$root"/*/; do
+        [[ -d "\$dir" ]] || continue
+        name=\${dir%/}; name=\${name##*/}
+        [[ "\$name" == "\$cur"* ]] && COMPREPLY+=("\$name")
+      done
+      return 0
     fi
     local ws=\${COMP_WORDS[2]}
     case "\$cmd" in
@@ -69,7 +76,13 @@ _ws() {
   esac
   if [[ "$NAME_OPTS" == *" \$cmd "* ]]; then
     if (( CURRENT == 3 )); then
-      compadd -- \${(f)"\$(ls "\$root" 2>/dev/null)"}
+      [[ -n "\$root" ]] || return 0
+      local dir
+      local -a names
+      for dir in "\$root"/*(N-/); do
+        names+=("\${dir:t}")
+      done
+      compadd -- "\${names[@]}"
       return
     fi
     local ws=\$words[3]
@@ -99,7 +112,11 @@ completion_fish() {
   cat <<EOS
 # fish completion for ws. Save as ~/.config/fish/completions/ws.fish:  ws --completion fish > ~/.config/fish/completions/ws.fish
 function __ws_workspaces
-    ls (command ws --config root 2>/dev/null) 2>/dev/null
+    set -l root (command ws --config root 2>/dev/null)
+    test -n "\$root"; or return
+    for dir in "\$root"/*
+        test -d "\$dir"; and basename -- "\$dir"
+    end
 end
 function __ws_projects
     set -l ws (commandline -opc)[3]
@@ -118,7 +135,7 @@ EOS
     printf 'complete -c ws -n "test (count (commandline -opc)) -eq 1" -a %s\n' "$o"
   done
   cat <<'EOS'
-complete -c ws -n '__ws_at_name' -a '(__ws_workspaces)'
+complete -c ws -f -n '__ws_at_name' -a '(__ws_workspaces)'
 complete -c ws -n 'test (count (commandline -opc)) -ge 3; and contains -- (commandline -opc)[2] --remove --claude --codex' -a '(__ws_projects)'
 complete -c ws -n 'test (count (commandline -opc)) -ge 3; and contains -- (commandline -opc)[2] --wt-add' -a '(__ws_projects) --run --copy'
 complete -c ws -n 'test (count (commandline -opc)) -ge 3; and contains -- (commandline -opc)[2] --wt-rm' -a '(__ws_projects) --delete-branch'

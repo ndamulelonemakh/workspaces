@@ -68,11 +68,12 @@ cmd_create() {
 cmd_add() {
   [[ $# -ge 2 && $# -le 3 ]] || die "usage: ws --add <name> <path> [linkname]"
   need_ws "$1"
-  [[ -e "$2" ]] || die "path '$2' does not exist"
+  [[ -d "$2" ]] || die "path '$2' does not exist"
   local target link
   target="$(realpath "$2")"
   link="${3:-$(basename "$target")}"
   valid_name "$link"
+  [[ "$link" != .* && "$link" != *.code-workspace ]] || die "reserved project name"
   [[ ! -e "$WS_ROOT/$1/$link" && ! -L "$WS_ROOT/$1/$link" ]] \
     || die "'$link' already exists in '$1' (give a different linkname)"
   ln -s "$target" "$WS_ROOT/$1/$link"
@@ -83,7 +84,7 @@ cmd_add() {
 cmd_remove() {
   [[ $# -eq 2 ]] || die "usage: ws --remove <name> <linkname>"
   need_ws "$1"
-  valid_name "$2"
+  [[ -n "$2" && "$2" != */* && "$2" != .* ]] || die "invalid link name"
   [[ -L "$WS_ROOT/$1/$2" ]] || die "'$2' is not a symlink in '$1'"
   rm "$WS_ROOT/$1/$2"
   echo "Removed link $2 from $1"
@@ -95,8 +96,17 @@ cmd_rename() {
   need_ws "$1"
   valid_name "$2"
   [[ ! -e "$WS_ROOT/$2" ]] || die "'$2' already exists"
+  local old="$WS_ROOT/$1/$1.code-workspace" new="$WS_ROOT/$2/$2.code-workspace" alias
+  [[ ! -e "$WS_ROOT/$1/$2.code-workspace" && ! -L "$WS_ROOT/$1/$2.code-workspace" ]] || die "workspace file exists"
+  sync_one "$1" reconcile >/dev/null
   mv "$WS_ROOT/$1" "$WS_ROOT/$2"
-  rm -f "$WS_ROOT/$2/$1.code-workspace"
+  mv "$WS_ROOT/$2/$1.code-workspace" "$new"
+  if [[ -f "$WS_ROOT/$2/.ws/original" ]]; then
+    alias=$(cat "$WS_ROOT/$2/.ws/original")
+    if [[ -L "$alias" && "$(readlink "$alias")" == "$old" ]]; then
+      ln -sfn "$new" "$alias"
+    fi
+  fi
   echo "Renamed $1 -> $2"
   sync_one "$2"
 }
@@ -126,6 +136,9 @@ cmd_delete() {
   [[ $# -eq 1 ]] || die "usage: ws --delete <name>"
   need_ws "$1"
   local dir="$WS_ROOT/$1" entry
+  if [[ -f "$dir/.ws/original" && -e "$dir/$1.code-workspace" ]]; then
+    die "move the imported workspace file to safety before deleting '$1'"
+  fi
   while IFS= read -r entry; do
     [[ -n "$entry" ]] || continue
     [[ -L "$entry" ]] && continue
@@ -230,7 +243,7 @@ cmd_show() {
 cmd_sync() {
   [[ $# -le 1 ]] || die "usage: ws --sync [name]"
   if [[ $# -eq 1 ]]; then
-    sync_one "$1"
+    sync_one "$1" reconcile
     return
   fi
   [[ -d "$WS_ROOT" ]] || die "$WS_ROOT missing; run: ws --setup"
@@ -238,7 +251,7 @@ cmd_sync() {
   for d in "$WS_ROOT"/*/; do
     [[ -d "$d" ]] || continue
     found=1
-    sync_one "$(basename "$d")"
+    sync_one "$(basename "$d")" reconcile
   done
   [[ "$found" -eq 1 ]] || echo "ws: no workspaces in $WS_ROOT"
 }
@@ -276,7 +289,7 @@ cmd_claude() {
   local name=$1
   shift
   need_ws "$name"
-  sync_one "$name" >/dev/null
+  sync_one "$name" reconcile >/dev/null
   exec "$WS_ROOT/$name/.ws/claude.sh" "$@"
 }
 
@@ -284,7 +297,7 @@ cmd_codex() {
   [[ $# -ge 1 ]] || die "usage: ws --codex <name> [--repo <link>] [--] [codex args...]"
   local name=$1 launcher="$WS_ROOT/$1/.ws/codex.sh"
   shift
-  sync_one "$name" >/dev/null
+  sync_one "$name" reconcile >/dev/null
   is_generated_codex_launcher "$launcher" || die "move $launcher aside before launching Codex"
   exec "$launcher" "$@"
 }
