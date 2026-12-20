@@ -41,7 +41,7 @@ _ws() {
       --exec) COMPREPLY=(\$(compgen -W "--only --git-only --" -- "\$cur")); return ;;
       --checkpoint) COMPREPLY=(\$(compgen -W "--list --rm --only --json \$(ls "\$root/\$ws/.ws/checkpoints" 2>/dev/null)" -- "\$cur")); return ;;
       --restore) COMPREPLY=(\$(compgen -W "--only \$(ls "\$root/\$ws/.ws/checkpoints" 2>/dev/null)" -- "\$cur")); return ;;
-      --remove|--claude) COMPREPLY=(\$(compgen -W "\$(cut -f1 "\$root/\$ws/.ws/projects.tsv" 2>/dev/null)" -- "\$cur")); return ;;
+      --remove|--claude|--codex) COMPREPLY=(\$(compgen -W "\$(cut -f1 "\$root/\$ws/.ws/projects.tsv" 2>/dev/null)" -- "\$cur")); return ;;
       --show|--status) COMPREPLY=(\$(compgen -W "--json" -- "\$cur")); return ;;
     esac
   fi
@@ -82,7 +82,7 @@ _ws() {
       --exec) compadd -- --only --git-only -- ;;
       --checkpoint) compadd -- --list --rm --only --json \${(f)"\$(ls "\$root/\$ws/.ws/checkpoints" 2>/dev/null)"} ;;
       --restore) compadd -- --only \${(f)"\$(ls "\$root/\$ws/.ws/checkpoints" 2>/dev/null)"} ;;
-      --remove|--claude) compadd -- \$projects ;;
+      --remove|--claude|--codex) compadd -- \$projects ;;
       --show|--status) compadd -- --json ;;
     esac
     return
@@ -119,7 +119,7 @@ EOS
   done
   cat <<'EOS'
 complete -c ws -n '__ws_at_name' -a '(__ws_workspaces)'
-complete -c ws -n 'test (count (commandline -opc)) -ge 3; and contains -- (commandline -opc)[2] --remove --claude' -a '(__ws_projects)'
+complete -c ws -n 'test (count (commandline -opc)) -ge 3; and contains -- (commandline -opc)[2] --remove --claude --codex' -a '(__ws_projects)'
 complete -c ws -n 'test (count (commandline -opc)) -ge 3; and contains -- (commandline -opc)[2] --wt-add' -a '(__ws_projects) --run --copy'
 complete -c ws -n 'test (count (commandline -opc)) -ge 3; and contains -- (commandline -opc)[2] --wt-rm' -a '(__ws_projects) --delete-branch'
 complete -c ws -n 'test (count (commandline -opc)) -ge 3; and contains -- (commandline -opc)[2] --checkpoint' -a '(__ws_checkpoints) --list --rm --only --json'

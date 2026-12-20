@@ -280,6 +280,15 @@ cmd_claude() {
   exec "$WS_ROOT/$name/.ws/claude.sh" "$@"
 }
 
+cmd_codex() {
+  [[ $# -ge 1 ]] || die "usage: ws --codex <name> [--repo <link>] [--] [codex args...]"
+  local name=$1 launcher="$WS_ROOT/$1/.ws/codex.sh"
+  shift
+  sync_one "$name" >/dev/null
+  is_generated_codex_launcher "$launcher" || die "move $launcher aside before launching Codex"
+  exec "$launcher" "$@"
+}
+
 cmd_cd() {
   # A script can't change the parent shell's directory; the bashrc 'ws'
   # function intercepts --cd. Reaching here means it isn't loaded.

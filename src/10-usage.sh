@@ -6,7 +6,7 @@ Anywhere <name> is a workspace, you can give its number from "ws --list" instead
 Run from inside a workspace, every command except --delete and --rename uses that workspace when
 you give no name (ws --status, ws --wt-add feat-x). A first argument that is another workspace's
 name or number is taken as the workspace, so type the name out if a repo or branch looks like one.
-Run --open, --code, --cursor, --claude, --cd, --show, --status, --pull or --fetch with no name at a
+Run --open, --code, --cursor, --claude, --codex, --cd, --show, --status, --pull or --fetch with no name at a
 terminal to pick from a menu.
 
   --setup                         Create the workspaces folder (sudo only if it needs it)
@@ -25,6 +25,8 @@ terminal to pick from a menu.
   --cursor <name>                 Open the multi-root workspace in Cursor
   --claude <name> [--repo <link>] [--] [claude args...]
                                   Start Claude Code with every project passed to --add-dir
+  --codex <name> [--repo <link>] [--] [codex args...]
+                                  Start Codex with workspace-write access to every project
   --cd <name>                     cd into workspace (works via the 'ws' shell function)
 
 Clone-based workspaces (record repos in workspace.conf, rebuild anywhere):
@@ -59,7 +61,7 @@ Clone-based workspaces (record repos in workspace.conf, rebuild anywhere):
   -h, --help                      Show this help
 
 Generated inside each workspace (overwritten by --add, --remove, --rename, --sync,
---code, --cursor, and --claude):
+--code, --cursor, --claude, and --codex):
 
   <name>.code-workspace           VS Code and Cursor. Folders use real paths so Git
                                   is detected. Open this file, not the symlink folder.
@@ -67,6 +69,7 @@ Generated inside each workspace (overwritten by --add, --remove, --rename, --syn
                                   "claude" started in the workspace can read projects.
   .ws/claude.sh                   Launcher used by "ws --claude". Passes --add-dir
                                   so Claude also loads each project's skills.
+  .ws/codex.sh                    Launcher used by "ws --codex". Passes --add-dir for each project.
   .claude/{agents,commands,skills,hooks}/<project>--<item>
   .codex/{agents,skills}/<project>--<item>
                                   Symlinks that merge every project's assistant config
@@ -81,6 +84,7 @@ Environment:
   WS_CODE_BIN     VS Code command (default code)
   WS_CURSOR_BIN   Cursor command (default cursor)
   WS_CLAUDE_BIN   Claude Code command (default claude)
+  WS_CODEX_BIN    Codex command (default codex)
 
 Workspaces folder (now: $WS_ROOT, from $ROOT_SOURCE):
   one-time:   ws --config root ~/code/workspaces

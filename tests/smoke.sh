@@ -86,6 +86,65 @@ if "$ws" --claude demo --repo nope >/dev/null 2>"$tmp/err"; then
 fi
 grep -q "not a project" "$tmp/err" || fail "bad --repo message: $(cat "$tmp/err")"
 
+# Record each argument separately to check quoting and the -- delimiter.
+cat > "$tmp/bin/custom-codex" <<EOF
+#!/bin/sh
+printf '%s\n' "\$(pwd)" "\$@" > "$tmp/codex.out"
+EOF
+chmod +x "$tmp/bin/custom-codex"
+export WS_CODEX_BIN="$tmp/bin/custom-codex"
+
+mkdir "$tmp/src/repo with spaces"
+rm "$WS_ROOT/demo/.ws/codex.sh"
+"$ws" --add demo "$tmp/src/repo with spaces" spaced >/dev/null
+[[ -x "$WS_ROOT/demo/.ws/codex.sh" ]] || fail "--add did not regenerate Codex launcher"
+"$ws" --codex demo -- --repo "literal prompt"
+printf '%s\n' "$WS_ROOT/demo" --sandbox workspace-write \
+  --add-dir "$tmp/src/api" --add-dir "$WS_ROOT/demo/notes" \
+  --add-dir "$tmp/src/repo with spaces" --add-dir "$tmp/src/web" \
+  --repo "literal prompt" > "$tmp/codex.expected"
+diff -u "$tmp/codex.expected" "$tmp/codex.out" || fail "Codex workspace launch"
+
+"$ws" --codex demo --repo spaced
+printf '%s\n' "$tmp/src/repo with spaces" --sandbox workspace-write \
+  --add-dir "$tmp/src/api" --add-dir "$WS_ROOT/demo/notes" \
+  --add-dir "$tmp/src/web" > "$tmp/codex.expected"
+diff -u "$tmp/codex.expected" "$tmp/codex.out" || fail "Codex repo launch"
+
+if "$ws" --codex demo --repo nope >/dev/null 2>"$tmp/err"; then
+  fail "Codex --repo nope should fail"
+fi
+grep -q "not a project" "$tmp/err" || fail "bad Codex --repo message"
+
+"$ws" --create codex-empty >/dev/null
+"$ws" --codex codex-empty
+printf '%s\n' "$WS_ROOT/codex-empty" --sandbox workspace-write > "$tmp/codex.expected"
+diff -u "$tmp/codex.expected" "$tmp/codex.out" || fail "Codex empty workspace launch"
+"$ws" --add codex-empty "$tmp/src/api" >/dev/null
+"$ws" --codex codex-empty --repo api
+printf '%s\n' "$tmp/src/api" --sandbox workspace-write > "$tmp/codex.expected"
+diff -u "$tmp/codex.expected" "$tmp/codex.out" || fail "Codex single project launch"
+printf 'y\n' | "$ws" --delete codex-empty >/dev/null
+
+# Preserve an existing launcher and avoid executing it.
+printf '%s\n' 'custom launcher' > "$tmp/custom-launcher"
+cp "$tmp/custom-launcher" "$WS_ROOT/demo/.ws/codex.sh"
+"$ws" --sync demo >/dev/null 2>"$tmp/err"
+cmp -s "$tmp/custom-launcher" "$WS_ROOT/demo/.ws/codex.sh" || fail "custom launcher overwritten"
+if "$ws" --codex demo >/dev/null 2>"$tmp/err"; then
+  fail "ws should refuse to execute a custom launcher"
+fi
+grep -q "move .* aside" "$tmp/err" || fail "missing custom launcher diagnostic"
+
+rm "$WS_ROOT/demo/.ws/codex.sh"
+ln -s "$tmp/custom-launcher" "$WS_ROOT/demo/.ws/codex.sh"
+"$ws" --sync demo >/dev/null 2>"$tmp/err"
+[[ -L "$WS_ROOT/demo/.ws/codex.sh" ]] || fail "launcher symlink replaced"
+cmp -s "$tmp/custom-launcher" "$WS_ROOT/demo/.ws/codex.sh" || fail "launcher symlink target overwritten"
+
+rm "$WS_ROOT/demo/.ws/codex.sh"
+"$ws" --remove demo spaced >/dev/null
+[[ -x "$WS_ROOT/demo/.ws/codex.sh" ]] || fail "--remove did not regenerate Codex launcher"
 "$ws" --remove demo web >/dev/null
 python3 - "$WS_ROOT/demo/.claude/settings.local.json" "$tmp/src/web" <<'PY'
 import json, sys
@@ -94,7 +153,13 @@ dirs = json.load(open(settings))["permissions"]["additionalDirectories"]
 assert web not in dirs, dirs
 PY
 
+rm "$WS_ROOT/demo/.ws/codex.sh"
 "$ws" --rename demo demo2 >/dev/null
+[[ -x "$WS_ROOT/demo2/.ws/codex.sh" ]] || fail "--rename did not regenerate Codex launcher"
+"$ws" --codex demo2
+printf '%s\n' "$WS_ROOT/demo2" --sandbox workspace-write \
+  --add-dir "$tmp/src/api" --add-dir "$WS_ROOT/demo2/notes" > "$tmp/codex.expected"
+diff -u "$tmp/codex.expected" "$tmp/codex.out" || fail "Codex launch after remove and rename"
 [[ -f "$WS_ROOT/demo2/demo2.code-workspace" ]] || fail "renamed workspace file missing"
 [[ ! -e "$WS_ROOT/demo2/demo.code-workspace" ]] || fail "old workspace file still present"
 [[ ! -e "$WS_ROOT/demo" ]] || fail "old workspace dir still present"
@@ -151,7 +216,7 @@ grep -qx '/site' "$WS_ROOT/multi/.gitignore" || fail "gitignore"
 
 # --assistants: claude -> codex wraps frontmatter-less skills
 "$ws" --assistants multi codex >/dev/null
-head -1 "$WS_ROOT/multi/site/.codex/skills/deploy/SKILL.md" | grep -q '^---$' || fail "codex skill frontmatter"
+head -1 "$WS_ROOT/multi/site/.codex/skills/deploy/SKILL.md" | grep '^---$' >/dev/null || fail "codex skill frontmatter"
 grep -q 'description: Deploy web' "$WS_ROOT/multi/site/.codex/skills/deploy/SKILL.md" || fail "codex skill description"
 [[ -e $WS_ROOT/multi/.codex/agents/site--helper.md ]] || fail "codex agent link"
 "$ws" --assistants multi bogus >/dev/null 2>&1 && fail "bad mode accepted" || true
@@ -244,7 +309,7 @@ grep -q "failed in 1 of 1" "$tmp/err" || fail "exec failure summary: $(cat "$tmp
 # status flags: a branch contained in main is "merged"; --delete-branch only drops merged branches
 git -C "$WS_ROOT/multi/site" branch old HEAD~1
 "$ws" --wt-add multi old site >/dev/null
-"$ws" --status multi | grep -q 'site--old .*merged' || fail "merged flag: $("$ws" --status multi)"
+"$ws" --status multi | grep 'site--old .*merged' >/dev/null || fail "merged flag: $("$ws" --status multi)"
 "$ws" --wt-rm multi old site --delete-branch >/dev/null
 git -C "$WS_ROOT/multi/site" show-ref --verify -q refs/heads/old && fail "merged branch should be deleted" || true
 "$ws" --wt-add multi wip site >/dev/null
@@ -257,7 +322,7 @@ git -C "$WS_ROOT/multi/site" push -q origin main:topic
 git -C "$WS_ROOT/multi/site" checkout -q -b topic --track origin/topic
 git -C "$tmp/remote-web.git" branch -q -D topic
 "$ws" --fetch multi >/dev/null
-"$ws" --status multi | grep -q 'site .*topic .*upstream-gone' || fail "upstream-gone: $("$ws" --status multi)"
+"$ws" --status multi | grep 'site .*topic .*upstream-gone' >/dev/null || fail "upstream-gone: $("$ws" --status multi)"
 git -C "$WS_ROOT/multi/site" checkout -q main
 
 # --copy and --run on worktree creation
@@ -361,7 +426,7 @@ out=$("$ws" --bootstrap multi 2>&1); grep -q "site present" <<<"$out" || fail "b
 git init -q --bare "$tmp/shell.git"
 printf 'y\n' | "$ws" --publish multi "$tmp/shell.git" >/dev/null 2>&1
 git -C "$tmp/shell.git" show main:workspace.conf >/dev/null || fail "publish"
-! git -C "$tmp/shell.git" ls-tree -r --name-only main | grep -q '^site' || fail "publish leaked a project"
+! git -C "$tmp/shell.git" ls-tree -r --name-only main | grep '^site' >/dev/null || fail "publish leaked a project"
 printf 'y\n' | "$ws" --delete multi >/dev/null 2>&1 && fail "delete should refuse real clones" || true
 [[ -d $WS_ROOT/multi/site/.git ]] || fail "refused delete removed a clone"
 

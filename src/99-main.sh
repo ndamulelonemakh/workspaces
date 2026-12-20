@@ -39,6 +39,7 @@ case "$opt" in
   --code)   cmd_code "$@" ;;
   --cursor) cmd_cursor "$@" ;;
   --claude) cmd_claude "$@" ;;
+  --codex)  cmd_codex "$@" ;;
   --cd)     cmd_cd "$@" ;;
   --clone)  cmd_clone "$@" ;;
   --bootstrap) cmd_bootstrap "$@" ;;

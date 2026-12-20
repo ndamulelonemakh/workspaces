@@ -109,6 +109,7 @@ sync_one() {
   write_code_workspace "$name" "$dir" "$tsv"
   write_claude_settings "$dir" "$tsv"
   write_claude_launcher "$dir"
+  write_codex_launcher "$dir"
   conf_init "$dir"
   link_assistant_config "$dir" "$tsv"
   write_gitignore "$dir" "$tsv"
