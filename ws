@@ -56,7 +56,7 @@ Anywhere <name> is a workspace, you can give its number from "ws --list" instead
 Run from inside a workspace, every command except --delete and --rename uses that workspace when
 you give no name (ws --status, ws --wt-add feat-x). A first argument that is another workspace's
 name or number is taken as the workspace, so type the name out if a repo or branch looks like one.
-Run --open, --code, --cursor, --claude, --cd, --show, --status, --pull or --fetch with no name at a
+Run --open, --code, --cursor, --claude, --codex, --cd, --show, --status, --pull or --fetch with no name at a
 terminal to pick from a menu.
 
   --setup                         Create the workspaces folder (sudo only if it needs it)
@@ -75,6 +75,8 @@ terminal to pick from a menu.
   --cursor <name>                 Open the multi-root workspace in Cursor
   --claude <name> [--repo <link>] [--] [claude args...]
                                   Start Claude Code with every project passed to --add-dir
+  --codex <name> [--repo <link>] [--] [codex args...]
+                                  Start Codex with workspace-write access to every project
   --cd <name>                     cd into workspace (works via the 'ws' shell function)
 
 Clone-based workspaces (record repos in workspace.conf, rebuild anywhere):
@@ -109,7 +111,7 @@ Clone-based workspaces (record repos in workspace.conf, rebuild anywhere):
   -h, --help                      Show this help
 
 Generated inside each workspace (overwritten by --add, --remove, --rename, --sync,
---code, --cursor, and --claude):
+--code, --cursor, --claude, and --codex):
 
   <name>.code-workspace           VS Code and Cursor. Folders use real paths so Git
                                   is detected. Open this file, not the symlink folder.
@@ -117,6 +119,7 @@ Generated inside each workspace (overwritten by --add, --remove, --rename, --syn
                                   "claude" started in the workspace can read projects.
   .ws/claude.sh                   Launcher used by "ws --claude". Passes --add-dir
                                   so Claude also loads each project's skills.
+  .ws/codex.sh                    Launcher used by "ws --codex". Passes --add-dir for each project.
   .claude/{agents,commands,skills,hooks}/<project>--<item>
   .codex/{agents,skills}/<project>--<item>
                                   Symlinks that merge every project's assistant config
@@ -131,6 +134,7 @@ Environment:
   WS_CODE_BIN     VS Code command (default code)
   WS_CURSOR_BIN   Cursor command (default cursor)
   WS_CLAUDE_BIN   Claude Code command (default claude)
+  WS_CODEX_BIN    Codex command (default codex)
 
 Workspaces folder (now: $WS_ROOT, from $ROOT_SOURCE):
   one-time:   ws --config root ~/code/workspaces
@@ -175,12 +179,12 @@ need_ws() {
 
 # Every command, and the ones whose first argument is a workspace (those accept a --list
 # number; PICK_OPTS also show a menu when run with no name at a terminal).
-ALL_OPTS="--setup --config --root --create --add --remove --rename --delete --list --show --sync --open --code --cursor --claude --cd --clone --bootstrap --pull --fetch --status --exec --wt-add --wt-rm --checkpoint --restore --assistants --publish --completion --help"
-NAME_OPTS=" --add --remove --rename --delete --show --sync --open --code --cursor --claude --cd --clone --bootstrap --pull --fetch --status --exec --wt-add --wt-rm --checkpoint --restore --assistants --publish "
-PICK_OPTS=" --open --code --cursor --claude --cd --show --status --pull --fetch "
+ALL_OPTS="--setup --config --root --create --add --remove --rename --delete --list --show --sync --open --code --cursor --claude --codex --cd --clone --bootstrap --pull --fetch --status --exec --wt-add --wt-rm --checkpoint --restore --assistants --publish --completion --help"
+NAME_OPTS=" --add --remove --rename --delete --show --sync --open --code --cursor --claude --codex --cd --clone --bootstrap --pull --fetch --status --exec --wt-add --wt-rm --checkpoint --restore --assistants --publish "
+PICK_OPTS=" --open --code --cursor --claude --codex --cd --show --status --pull --fetch "
 # Commands that default to the workspace the shell is in. Not --delete or --rename: they are
 # destructive, so they always want an explicit name.
-CWD_OPTS=" --add --remove --show --sync --open --code --cursor --claude --cd --clone --bootstrap --pull --fetch --status --exec --wt-add --wt-rm --checkpoint --restore --assistants --publish "
+CWD_OPTS=" --add --remove --show --sync --open --code --cursor --claude --codex --cd --clone --bootstrap --pull --fetch --status --exec --wt-add --wt-rm --checkpoint --restore --assistants --publish "
 
 # Workspace names in `ws --list` order; a number N anywhere a <name> is expected means the Nth one.
 ws_names() {
@@ -425,6 +429,86 @@ EOF
   chmod +x "$dir/.ws/claude.sh"
 }
 
+is_generated_codex_launcher() {
+  local file=$1
+  [[ ! -L "$file" && -f "$file" && "$(sed -n '2p;2q' "$file")" == '# Codex launcher generated by ws.' ]]
+}
+
+write_codex_launcher() {
+  local dir=$1 file="$1/.ws/codex.sh" tmp
+  if [[ -e "$file" || -L "$file" ]] && ! is_generated_codex_launcher "$file"; then
+    echo "ws: leaving existing $file alone (not created by ws)" >&2
+    return 0
+  fi
+
+  tmp=$(mktemp "$dir/.ws/.codex.sh.XXXXXX")
+  if cat > "$tmp" <<'EOF'
+#!/usr/bin/env bash
+# Codex launcher generated by ws.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/.." && pwd)
+tsv="$here/projects.tsv"
+bin=${WS_CODEX_BIN:-codex}
+
+if ! command -v "$bin" >/dev/null 2>&1; then
+  echo "ws: codex not found (set WS_CODEX_BIN or install Codex)" >&2
+  exit 1
+fi
+
+repo=""
+args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --repo)
+      [[ $# -ge 2 && -n "$2" ]] || { echo "ws: --repo needs a project name" >&2; exit 1; }
+      repo=$2
+      shift 2
+      ;;
+    --)
+      shift
+      args+=("$@")
+      break
+      ;;
+    *)
+      args+=("$1")
+      shift
+      ;;
+  esac
+done
+
+cwd=$root
+found=0
+add=()
+if [[ -f "$tsv" ]]; then
+  while IFS=$'\t' read -r name path || [[ -n "${name:-}" ]]; do
+    [[ -n "${name:-}" && -n "${path:-}" ]] || continue
+    if [[ -n "$repo" && "$name" == "$repo" ]]; then
+      cwd=$path
+      found=1
+      continue
+    fi
+    add+=(--add-dir "$path")
+  done < "$tsv"
+fi
+
+if [[ -n "$repo" && "$found" -eq 0 ]]; then
+  echo "ws: '$repo' is not a project in this workspace" >&2
+  exit 1
+fi
+
+cd "$cwd"
+# ${arr[@]+...}: an empty array is an unbound variable under set -u in bash 3.2 (macOS /bin/bash).
+exec "$bin" --sandbox workspace-write ${add[@]+"${add[@]}"} ${args[@]+"${args[@]}"}
+EOF
+  then
+    if chmod +x "$tmp" && mv -f "$tmp" "$file"; then
+      return 0
+    fi
+  fi
+  rm -f "$tmp"
+  die "cannot write $file"
+}
 # ---- manifest (workspace.conf) ---------------------------------------------
 # Same shape as virtual-workspace: a bash REPOS=( ... ) array of quoted entries
 #   "name|git-url"            clone
@@ -617,6 +701,7 @@ sync_one() {
   write_code_workspace "$name" "$dir" "$tsv"
   write_claude_settings "$dir" "$tsv"
   write_claude_launcher "$dir"
+  write_codex_launcher "$dir"
   conf_init "$dir"
   link_assistant_config "$dir" "$tsv"
   write_gitignore "$dir" "$tsv"
@@ -915,6 +1000,15 @@ cmd_claude() {
   need_ws "$name"
   sync_one "$name" >/dev/null
   exec "$WS_ROOT/$name/.ws/claude.sh" "$@"
+}
+
+cmd_codex() {
+  [[ $# -ge 1 ]] || die "usage: ws --codex <name> [--repo <link>] [--] [codex args...]"
+  local name=$1 launcher="$WS_ROOT/$1/.ws/codex.sh"
+  shift
+  sync_one "$name" >/dev/null
+  is_generated_codex_launcher "$launcher" || die "move $launcher aside before launching Codex"
+  exec "$launcher" "$@"
 }
 
 cmd_cd() {
@@ -1593,7 +1687,7 @@ _ws() {
       --exec) COMPREPLY=(\$(compgen -W "--only --git-only --" -- "\$cur")); return ;;
       --checkpoint) COMPREPLY=(\$(compgen -W "--list --rm --only --json \$(ls "\$root/\$ws/.ws/checkpoints" 2>/dev/null)" -- "\$cur")); return ;;
       --restore) COMPREPLY=(\$(compgen -W "--only \$(ls "\$root/\$ws/.ws/checkpoints" 2>/dev/null)" -- "\$cur")); return ;;
-      --remove|--claude) COMPREPLY=(\$(compgen -W "\$(cut -f1 "\$root/\$ws/.ws/projects.tsv" 2>/dev/null)" -- "\$cur")); return ;;
+      --remove|--claude|--codex) COMPREPLY=(\$(compgen -W "\$(cut -f1 "\$root/\$ws/.ws/projects.tsv" 2>/dev/null)" -- "\$cur")); return ;;
       --show|--status) COMPREPLY=(\$(compgen -W "--json" -- "\$cur")); return ;;
     esac
   fi
@@ -1634,7 +1728,7 @@ _ws() {
       --exec) compadd -- --only --git-only -- ;;
       --checkpoint) compadd -- --list --rm --only --json \${(f)"\$(ls "\$root/\$ws/.ws/checkpoints" 2>/dev/null)"} ;;
       --restore) compadd -- --only \${(f)"\$(ls "\$root/\$ws/.ws/checkpoints" 2>/dev/null)"} ;;
-      --remove|--claude) compadd -- \$projects ;;
+      --remove|--claude|--codex) compadd -- \$projects ;;
       --show|--status) compadd -- --json ;;
     esac
     return
@@ -1671,7 +1765,7 @@ EOS
   done
   cat <<'EOS'
 complete -c ws -n '__ws_at_name' -a '(__ws_workspaces)'
-complete -c ws -n 'test (count (commandline -opc)) -ge 3; and contains -- (commandline -opc)[2] --remove --claude' -a '(__ws_projects)'
+complete -c ws -n 'test (count (commandline -opc)) -ge 3; and contains -- (commandline -opc)[2] --remove --claude --codex' -a '(__ws_projects)'
 complete -c ws -n 'test (count (commandline -opc)) -ge 3; and contains -- (commandline -opc)[2] --wt-add' -a '(__ws_projects) --run --copy'
 complete -c ws -n 'test (count (commandline -opc)) -ge 3; and contains -- (commandline -opc)[2] --wt-rm' -a '(__ws_projects) --delete-branch'
 complete -c ws -n 'test (count (commandline -opc)) -ge 3; and contains -- (commandline -opc)[2] --checkpoint' -a '(__ws_checkpoints) --list --rm --only --json'
@@ -1722,6 +1816,7 @@ case "$opt" in
   --code)   cmd_code "$@" ;;
   --cursor) cmd_cursor "$@" ;;
   --claude) cmd_claude "$@" ;;
+  --codex)  cmd_codex "$@" ;;
   --cd)     cmd_cd "$@" ;;
   --clone)  cmd_clone "$@" ;;
   --bootstrap) cmd_bootstrap "$@" ;;

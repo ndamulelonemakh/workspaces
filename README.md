@@ -86,7 +86,7 @@ $ ws --open 2        # same as: ws --open infra
 $ ws --code 1
 ```
 
-Run `--open`, `--code`, `--cursor`, `--claude`, `--cd`, `--show`, `--status`, `--pull` or `--fetch` with no name at a terminal and `ws` shows that list and asks. A workspace whose real name is all digits is still matched by name first. Numbers change when workspaces are added or removed, so use names in scripts.
+Run `--open`, `--code`, `--cursor`, `--claude`, `--codex`, `--cd`, `--show`, `--status`, `--pull` or `--fetch` with no name at a terminal and `ws` shows that list and asks. A workspace whose real name is all digits is still matched by name first. Numbers change when workspaces are added or removed, so use names in scripts.
 
 Inside a workspace (any directory under it, including through a symlinked project) you can leave the name out of every command except `--delete` and `--rename`:
 
@@ -265,6 +265,22 @@ That session reads `.claude/settings.local.json`, which lists each project under
 
 Claude's Git status follows the directory you start in. The symlink folder is not a repository. Use `--repo <linkname>` when you want Claude's Git view to be one of the projects.
 
+## Codex
+
+`ws --codex` starts Codex in the workspace folder with `--sandbox workspace-write`
+and one `--add-dir` for each project. With `--repo`, Codex starts in that project
+and receives the other projects as additional writable directories.
+
+```bash
+ws --codex shop
+ws --codex shop --repo web
+ws --codex shop -- --no-alt-screen
+```
+
+Set `WS_CODEX_BIN` to use a different Codex executable. The launcher uses
+`.ws/projects.tsv` and is regenerated during workspace sync. If you already have
+a custom `.ws/codex.sh`, move it aside before using `ws --codex`.
+
 ## Claude Code mod: `/repos`
 
 `mods/repos-overview` adds a `/repos` slash command to Claude Code. It lists every git repo in the session directory with its branch, ahead/behind, and a short count of staged, modified, and untracked files. Start Claude in a workspace (`ws --claude <name>`) and run `/repos`.
@@ -317,6 +333,7 @@ ws --open <name>          # herdr, or tmux
 ws --code <name>
 ws --cursor <name>
 ws --claude <name> [--repo <link>] [--] [claude args...]
+ws --codex <name> [--repo <link>] [--] [codex args...]
 ws --cd <name>
 ws --completion bash|zsh|fish
 ```
@@ -375,12 +392,13 @@ The symlink folder is for the shell. Editors and Claude Code do not treat that f
 | `<name>.code-workspace` | VS Code and Cursor. One workspace folder per project, using the real path so Git is detected. |
 | `.claude/settings.local.json` | Claude Code, when you start it in the workspace directory. Grants file access to each project. |
 | `.ws/claude.sh` | `ws --claude`. Starts Claude with `--add-dir` for every project so skills are loaded too. |
+| `.ws/codex.sh` | `ws --codex`. Starts Codex with the workspace-write sandbox and additional project directories. |
 | `.claude/{agents,commands,skills,hooks}/<project>--<item>`, `.codex/{agents,skills}/…` | Symlinks that merge every project's assistant config, so a session started in the workspace sees all of it. |
 | `workspace.conf` | Manifest of clones and worktrees. `ws --bootstrap` rebuilds from it. |
 | `CLAUDE.md`, `AGENTS.md`, `README.md` | Written once, then yours. |
 | `.gitignore` | Regenerated, so the workspace shell can be its own git repo that never tracks project contents. |
 
-Everything except the three docs is rewritten by `--add`, `--remove`, `--rename`, `--sync`, `--code`, `--cursor`, and `--claude`. Edit the symlink list, not the generated files.
+Everything except the three docs is rewritten by `--add`, `--remove`, `--rename`, `--sync`, `--code`, `--cursor`, `--claude`, and `--codex`. Edit the symlink list, not the generated files.
 
 ## Development
 
