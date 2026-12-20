@@ -594,6 +594,70 @@ for invalid in '{"folders":[' '{"folders":[{"name":"../escape","path":"../../src
   [[ -L "$shop/api" && "$(cat "$loose")" == "$invalid" ]] || fail "failed sync changed data"
 done
 
+# Offline map fixture. No authenticated CLI or network required.
+(
+  mkdir "$tmp/map-bin"
+  export MAP_TEST="$tmp" WS_MAP_AGENT=claude
+  cat > "$tmp/map-bin/claude" <<'STUB'
+#!/bin/sh
+set -eu
+case "$*" in
+  *"--restricted --strict-mcp-config --tools Read,Glob,Grep"*|*"exec --sandbox read-only --ephemeral --ignore-user-config"*) ;;
+  *) exit 2 ;;
+esac
+echo "$PWD" >> "$MAP_TEST/calls"
+prompt=$(cat)
+case "${PWD##*/}" in
+  api) echo "Owns shared Order in types.ts" ;;
+  web) echo "Imports Order from api" ;;
+  mapped)
+    case "$prompt" in *"Owns shared Order"*"Imports Order"*) cat "$MAP_TEST/answer" ;; *) exit 3 ;; esac ;;
+  *) exit 4 ;;
+esac
+STUB
+  chmod +x "$tmp/map-bin/claude"
+  ln -s claude "$tmp/map-bin/codex"
+  export PATH="$tmp/map-bin:$PATH"
+  "$ws" --create mapped >/dev/null
+  cd "$WS_ROOT/mapped"
+  for project in api web; do
+    git init -q -b main "$project"
+    echo '{"scripts":{"start":"node .","test":"node --test"}}' > "$project/package.json"
+  done
+  echo 'export type Order = { id: number }' > api/types.ts
+  echo 'import type { Order } from "../api/types"' > web/view.ts
+  ln -s "$tmp" api/outside
+  cat > "$tmp/good" <<'MAP'
+## Projects
+- api: Owns shared Order types
+- web: Displays orders
+## Dependencies
+- api: No internal dependencies
+- web: Imports Order from api in `web/view.ts`
+## Shared contracts
+- api: Defines Order in `api/types.ts`
+- web: Uses Order
+## How to run and test
+- api: `npm start`, `npm test`
+- web: `npm start`, `npm test`
+MAP
+  cp "$tmp/good" "$tmp/answer"
+  echo original > WORKSPACE.md
+  "$ws" --map mapped >/dev/null
+  cmp "$tmp/good" WORKSPACE.md || fail "wrong map"
+  [[ $(wc -l < "$tmp/calls") -eq 3 ]] || fail "wrong pass count"
+  grep -qx original WORKSPACE.md.bak.* || fail "missing backup"
+  for file in CLAUDE.md AGENTS.md; do grep -Fq '](WORKSPACE.md)' "$file" || fail "map link"; done
+  echo custom > AGENTS.md
+  "$ws" --map mapped --agent codex >/dev/null
+  grep -qx custom AGENTS.md || fail "user guide changed"
+  for change in 's/types.ts/missing.ts/' 's/types.ts/outside\/good/' 's/npm test/npm run absent/' '/^## Dependencies/d' 'd'; do
+    sed "$change" "$tmp/good" > "$tmp/answer"
+    if "$ws" --map mapped >/dev/null 2>&1; then fail "accepted invalid map $change"; fi
+    cmp "$tmp/good" WORKSPACE.md || fail "failed map replaced original"
+  done
+)
+
 if { [[ $(uname) == Darwin ]] && command -v fswatch >/dev/null; } ||
    { [[ $(uname) == Linux ]] && command -v inotifywait >/dev/null; }; then
   export WS_ROOT="$tmp/watch"
@@ -609,7 +673,7 @@ if { [[ $(uname) == Darwin ]] && command -v fswatch >/dev/null; } ||
   echo '{"folders":[{"path":"../../src/web"},{"path":"../../src/repo with spaces","name":"third"}]}' > "$loose"
   sleep 4
   [[ -L "$WS_ROOT/live/third" && ! -L "$WS_ROOT/live/api" ]] || fail "watch edit"
-  [[ $(grep -c 'updated .*live.code-workspace' "$tmp/watch.log") == 2 ]] || fail "watch loop"
+  [[ $(grep -Fxc "ws: synced $WS_ROOT/live" "$tmp/watch.log") == 2 ]] || fail "watch loop"
   kill "$watcher"
   wait "$watcher" || true
   trap 'rm -rf "$tmp"' EXIT

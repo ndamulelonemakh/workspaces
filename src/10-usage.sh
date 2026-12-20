@@ -36,6 +36,7 @@ Clone-based workspaces (record repos in workspace.conf, rebuild anywhere):
   --create <name> [url...]        ...also clones each url into the new workspace
   --clone <name> <url> [dir] [-b branch]
                                   Clone a repo into the workspace and record it
+  --map <name> [--agent claude|codex]  Generate a validated WORKSPACE.md
   --bootstrap <name>              Clone anything missing, recreate worktrees, relink
   --pull <name>                   git pull --ff-only in every project (keeps going on failure)
   --fetch <name>                  git fetch --all --prune in every project
