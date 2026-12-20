@@ -132,12 +132,22 @@ def watch(root, executable, monitor):
 
     signal.signal(signal.SIGTERM, stop)
     command = [executable, '--root', str(root)]
-    if monitor == 'fswatch':
-        events = [monitor, '-r', '-l', '0.2', '-e', '.*', '-i', r'\.code-workspace$', str(root)]
-    else:
-        events = [monitor, '-mq', '-r', '-e', 'close_write,moved_to,create',
-                  '--include', r'\.code-workspace$', str(root)]
-    process = subprocess.Popen(events, stdout=subprocess.PIPE)
+    def directories():
+        return sorted(str(p) for p in root.iterdir()
+                      if not p.name.startswith('.') and not p.is_symlink() and p.is_dir())
+
+    def observe(paths):
+        if monitor == 'fswatch':
+            events = [monitor, '-r', '-l', '0.2', '-e', '.*', '-i', r'\.code-workspace$', str(root)]
+        else:
+            # Watch just two levels. Recursive inotify watches can exhaust the
+            # user's limit on clones and miss newly imported directories.
+            events = [monitor, '-mq', '-e', 'close_write,moved_to,moved_from,create,delete',
+                      str(root)] + paths
+        return subprocess.Popen(events, stdout=subprocess.PIPE)
+
+    paths = directories()
+    process = observe(paths)
     seen = {}
     try:
         # Scan once after startup too. Never follow loose links or descend into projects.
@@ -163,6 +173,12 @@ def watch(root, executable, monitor):
                 except (OSError, ValueError) as error:
                     print('ws:', file, error, file=sys.stderr)
             seen = current
+            if monitor == 'inotifywait' and paths != directories():
+                paths = directories()
+                previous, process = process, observe(paths)
+                previous.terminate()
+                previous.wait()
+                continue  # cover saves made while changing watches
             select.select([process.stdout], [], [])
             if not os.read(process.stdout.fileno(), 65536):
                 sys.exit('ws: ' + monitor + ' stopped')
