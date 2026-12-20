@@ -172,7 +172,11 @@ cmd_list() {
       printf '%3d%s %-24s %s project(s)\n' "$i" "$mark" "$n" "$count"
     fi
   done < <(ws_names)
-  [[ $json -eq 0 ]] || printf ']\n'
+  if [[ $json -eq 1 ]]; then
+    printf ']\n'
+  elif [[ $i -eq 0 ]]; then
+    echo "No workspaces in $WS_ROOT. Create one with: ws --create <name>"
+  fi
 }
 
 # One row per entry in a workspace: name<TAB>kind<TAB>detail

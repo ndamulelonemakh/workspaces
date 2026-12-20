@@ -95,12 +95,13 @@ cp_labels() { # name
   local d="$WS_ROOT/$1/.ws/checkpoints" f
   [[ -d "$d" ]] || return 0
   for f in "$d"/*; do
-    [[ -f "$f" && "$f" != *.tmp ]] && printf '%s\t%s\n' "$(cp_created "$f")" "$(basename "$f")"
+    [[ -f "$f" && "$f" != *.tmp ]] || continue
+    printf '%s\t%s\n' "$(cp_created "$f")" "$(basename "$f")"
   done | sort -n | cut -f2
 }
 
 cp_list() { # name [--json]
-  local name=$1 json=0 label file now sep="" psep p c b count
+  local name=$1 json=0 label file now sep="" psep p c b count labels width=32
   [[ $# -le 2 && ( $# -eq 1 || "$2" == "--json" ) ]] || die "usage: ws --checkpoint <name> --list [--json]"
   [[ $# -eq 2 ]] && json=1
   now=$(date +%s)
@@ -120,13 +121,17 @@ cp_list() { # name [--json]
     printf ']\n'
     return
   fi
-  if [[ -z "$(cp_labels "$name")" ]]; then echo "No checkpoints in '$name'."; return; fi
-  printf '%-32s %-5s %s\n' LABEL AGE PROJECTS
+  labels=$(cp_labels "$name")
+  if [[ -z "$labels" ]]; then echo "No checkpoints in '$name'."; return; fi
+  while IFS= read -r label; do
+    if [[ ${#label} -gt $width ]]; then width=${#label}; fi
+  done <<<"$labels"
+  printf '%-*s %-5s %s\n' "$width" LABEL AGE PROJECTS
   while IFS= read -r label; do
     file=$(cp_file "$name" "$label")
     count=$(cp_rows "$file" | wc -l | tr -d ' ')
-    printf '%-32s %-5s %s\n' "$label" "$(fmt_age $((now - $(cp_created "$file"))))" "$count"
-  done < <(cp_labels "$name")
+    printf '%-*s %-5s %s\n' "$width" "$label" "$(fmt_age $((now - $(cp_created "$file"))))" "$count"
+  done <<<"$labels"
 }
 
 cmd_checkpoint() {

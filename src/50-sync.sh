@@ -114,7 +114,7 @@ sync_one() {
   link_assistant_config "$dir" "$tsv"
   write_gitignore "$dir" "$tsv"
   write_docs "$dir" "$name"
-  echo "ws: updated $dir/$name.code-workspace"
+  echo "ws: synced $dir"
 }
 
 open_editor() {

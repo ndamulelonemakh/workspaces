@@ -36,8 +36,8 @@ brew install RaviDasari/tap/ws
 Or from source. Requires bash and `realpath`. Clone, worktree, and publish features also need `git` (and `gh` for `--publish` without a url).
 
 ```bash
-git clone https://github.com/<you>/ws.git
-cd ws
+git clone https://github.com/ndamulelonemakh/workspaces.git
+cd workspaces
 install -m 755 ws ~/.local/bin/ws
 ```
 
@@ -127,7 +127,7 @@ git clone <shell-repo-url> "$(ws --config root)/shop"
 ws --bootstrap shop      # clones what is missing, recreates worktrees, relinks. Safe to rerun.
 ```
 
-Symlinked and cloned projects mix freely in one workspace. Only clones and worktrees are recorded in `workspace.conf`, because symlink targets are specific to one machine.
+Symlinked and cloned projects mix freely in one workspace. Bootstrap restores the clones and worktrees recorded in `workspace.conf`. Re-add symlinked projects with `ws --add shop <path>` on the new machine.
 
 ## Merged agents, skills, commands, hooks
 
@@ -248,8 +248,11 @@ ws --claude shop
 # Git status follows one project. The others are still --add-dir.
 ws --claude shop --repo web
 
-# Anything after the name is passed through to claude.
+# Pass options to Claude Code after --.
 ws --claude shop -- --resume
+
+# Allow file edits in a headless run.
+ws --claude shop -- -p --permission-mode acceptEdits "Update the README"
 ```
 
 Or start Claude yourself from the workspace directory:
@@ -269,15 +272,22 @@ Claude's Git status follows the directory you start in. The symlink folder is no
 
 `ws --codex` starts Codex in the workspace folder with `--sandbox workspace-write`
 and one `--add-dir` for each project. With `--repo`, Codex starts in that project
-and receives the other projects as additional writable directories.
+and receives the other projects as additional writable directories. The workspace folder
+is writable when Codex starts there. Codex also allows writes to `/tmp` and
+`$TMPDIR` by default, subject to Codex sandbox configuration.
 
 ```bash
 ws --codex shop
 ws --codex shop --repo web
 ws --codex shop -- --no-alt-screen
+ws --codex shop -- exec "Summarize the changes across the projects"
 ```
 
-Set `WS_CODEX_BIN` to use a different Codex executable. The launcher uses
+For headless runs, put `exec` first after `--` and pass Codex options after it.
+The launcher supplies `--skip-git-repo-check` when the start directory is outside
+Git. You can also pass the flag explicitly after `exec`.
+
+Set `WS_CODEX_BIN` to the path or command name of a different Codex executable. The launcher uses
 `.ws/projects.tsv` and is regenerated during workspace sync. If you already have
 a custom `.ws/codex.sh`, move it aside before using `ws --codex`.
 
