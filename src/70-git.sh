@@ -64,17 +64,22 @@ cmd_bootstrap() {
     fi
   done < <(conf_list "$dir")
   sync_one "$1"
-  echo "Bootstrap complete."
+  echo "Bootstrap complete. To re-add symlinked projects, run: ws --add $1 <path>"
 }
 
 cmd_pull() {
   [[ $# -eq 1 ]] || die "usage: ws --pull <name>"
   need_ws "$1"
-  local name path failed=0
+  local name path branch failed=0
   while IFS=$'\t' read -r name path; do
     echo "=== $name ==="
     if ! is_git "$path"; then echo "  (not a git repo, skipping)"; continue; fi
-    git -C "$path" pull --ff-only || { echo "  (pull failed: no upstream or not fast-forwardable)"; failed=$((failed + 1)); }
+    branch=$(git -C "$path" symbolic-ref -q HEAD) || branch=""
+    if [[ -z "$branch" || -z "$(git -C "$path" for-each-ref --format='%(upstream)' "$branch")" ]]; then
+      echo "  (no upstream, skipped)"
+      continue
+    fi
+    git -C "$path" pull --ff-only || { echo "  (pull failed)"; failed=$((failed + 1)); }
   done < <(collect_projects "$WS_ROOT/$1" 2>/dev/null)
   [[ "$failed" -eq 0 ]] || { echo "ws: $failed project(s) did not pull" >&2; return 1; }
 }
@@ -160,7 +165,11 @@ cmd_status() {
       sep=","
       continue
     fi
-    if [[ "$INFO_DIRTY" -eq 0 ]]; then st=clean; else st="dirty ($INFO_DIRTY files)"; fi
+    case "$INFO_DIRTY" in
+      0) st=clean ;;
+      1) st="dirty (1 file)" ;;
+      *) st="dirty ($INFO_DIRTY files)" ;;
+    esac
     [[ "$INFO_AHEAD" -eq 0 && "$INFO_BEHIND" -eq 0 ]] || st+=" [+$INFO_AHEAD/-$INFO_BEHIND]"
     [[ "$INFO_GONE" -eq 0 ]] || st+=" upstream-gone"
     [[ "$INFO_MERGED" -eq 0 ]] || st+=" merged"
@@ -187,7 +196,7 @@ cmd_fetch() {
 cmd_exec() {
   local usage="usage: ws --exec <name> [--only repo,repo] [--git-only] -- <command...>"
   [[ $# -ge 3 ]] || die "$usage"
-  local name=$1 only="" gitonly=0 p path failed=0 ran=0
+  local name=$1 only="" gitonly=0 p path failed=0 ran=0 projects names remaining selected
   shift
   need_ws "$name"
   while [[ $# -gt 0 ]]; do
@@ -199,13 +208,26 @@ cmd_exec() {
     esac
   done
   [[ $# -gt 0 ]] || die "$usage"
+  projects=$(collect_projects "$WS_ROOT/$name" 2>/dev/null)
+  if [[ -n "$only" ]]; then
+    names=$(cut -f1 <<<"$projects")
+    remaining=${only#,}
+    while [[ -n "$remaining" ]]; do
+      selected=${remaining%%,*}
+      if [[ -z "$selected" || "$selected" == *$'\n'* || $'\n'"$names"$'\n' != *$'\n'"$selected"$'\n'* ]]; then
+        names=${names//$'\n'/, }
+        die "unknown project '$selected'. Valid projects: ${names:-(none)}"
+      fi
+      remaining=${remaining#*,}
+    done
+  fi
   while IFS=$'\t' read -r p path; do
-    [[ -z "$only" || "$only" == *",$p,"* ]] || continue
+    [[ -n "$p" && ( -z "$only" || "$only" == *",$p,"* ) ]] || continue
     if [[ "$gitonly" -eq 1 ]] && ! is_git "$path"; then continue; fi
     echo "=== $p ==="
     ran=$((ran + 1))
     (cd "$path" && "$@") || { echo "  (exit status $?)"; failed=$((failed + 1)); }
-  done < <(collect_projects "$WS_ROOT/$name" 2>/dev/null)
+  done <<<"$projects"
   [[ "$ran" -gt 0 ]] || die "no matching projects in '$name'"
   [[ "$failed" -eq 0 ]] || { echo "ws: command failed in $failed of $ran project(s)" >&2; return 1; }
 }

@@ -34,12 +34,17 @@ export PATH="$tmp/bin:$PATH"
 export WS_CODE_BIN=code
 export WS_CURSOR_BIN=cursor
 
+out=$("$ws" --list)
+[[ "$out" == *"ws --create <name>"* ]] || fail "empty list should suggest creating a workspace"
+[[ "$("$ws" --list --json)" == '[]' ]] || fail "empty JSON list"
+
 "$ws" --create demo >/dev/null
 "$ws" --add demo "$tmp/src/api" >/dev/null
 "$ws" --add demo "$tmp/src/web" web >/dev/null
 mkdir -p "$WS_ROOT/demo/notes"
 ln -s "$tmp/src/missing" "$WS_ROOT/demo/missing"
-"$ws" --sync demo >/dev/null
+out=$("$ws" --sync demo)
+[[ "$out" == "ws: synced $WS_ROOT/demo" ]] || fail "sync output: $out"
 
 python3 - "$WS_ROOT/demo/demo.code-workspace" "$tmp/src/api" "$tmp/src/web" <<'PY'
 import json, sys
@@ -98,6 +103,15 @@ mkdir "$tmp/src/repo with spaces"
 rm "$WS_ROOT/demo/.ws/codex.sh"
 "$ws" --add demo "$tmp/src/repo with spaces" spaced >/dev/null
 [[ -x "$WS_ROOT/demo/.ws/codex.sh" ]] || fail "--add did not regenerate Codex launcher"
+python3 - "$WS_ROOT/demo/.ws" <<'PYTEST'
+import pathlib, stat, sys
+root = pathlib.Path(sys.argv[1])
+assert stat.S_IMODE((root / "codex.sh").stat().st_mode) == 0o755
+PYTEST
+if WS_CODEX_BIN="$tmp/bin/missing-codex" "$ws" --codex demo >/dev/null 2>"$tmp/err"; then
+  fail "missing WS_CODEX_BIN should fail"
+fi
+grep -F -- "$tmp/bin/missing-codex" "$tmp/err" >/dev/null || fail "missing Codex path in diagnostic"
 "$ws" --codex demo -- --repo "literal prompt"
 printf '%s\n' "$WS_ROOT/demo" --sandbox workspace-write \
   --add-dir "$tmp/src/api" --add-dir "$WS_ROOT/demo/notes" \
@@ -124,6 +138,21 @@ diff -u "$tmp/codex.expected" "$tmp/codex.out" || fail "Codex empty workspace la
 "$ws" --codex codex-empty --repo api
 printf '%s\n' "$tmp/src/api" --sandbox workspace-write > "$tmp/codex.expected"
 diff -u "$tmp/codex.expected" "$tmp/codex.out" || fail "Codex single project launch"
+# Codex exec needs the Git check option only when starting outside Git.
+printf '%s\n' "$WS_ROOT/codex-empty" --sandbox workspace-write \
+  --add-dir "$tmp/src/api" exec --skip-git-repo-check "literal prompt" > "$tmp/codex.expected"
+"$ws" --codex codex-empty -- exec "literal prompt"
+diff -u "$tmp/codex.expected" "$tmp/codex.out" || fail "Codex exec outside Git"
+"$ws" --codex codex-empty -- exec --skip-git-repo-check "literal prompt"
+diff -u "$tmp/codex.expected" "$tmp/codex.out" || fail "Codex exec duplicated the Git check option"
+"$ws" --codex codex-empty --repo api -- exec "literal prompt"
+printf '%s\n' "$tmp/src/api" --sandbox workspace-write \
+  exec --skip-git-repo-check "literal prompt" > "$tmp/codex.expected"
+diff -u "$tmp/codex.expected" "$tmp/codex.out" || fail "Codex exec in a non-Git project"
+git -C "$tmp/src/api" init -q
+"$ws" --codex codex-empty --repo api -- exec "literal prompt"
+printf '%s\n' "$tmp/src/api" --sandbox workspace-write exec "literal prompt" > "$tmp/codex.expected"
+diff -u "$tmp/codex.expected" "$tmp/codex.out" || fail "Codex exec in a Git project"
 printf 'y\n' | "$ws" --delete codex-empty >/dev/null
 
 # Preserve an existing launcher and avoid executing it.
@@ -234,8 +263,8 @@ grep -q 'site--feature-pay' "$WS_ROOT/multi/multi.code-workspace" || fail "wt no
 
 echo dirty > "$WS_ROOT/multi/site--feature-pay/f.txt"
 "$ws" --status multi > "$tmp/status"
-grep -q 'site--feature-pay *wt *feature/pay *[^ ]* *dirty (1 files)' "$tmp/status" || fail "status: $(cat "$tmp/status")"
-grep -q 'site *clone *main *[^ ]* *dirty (1 files)' "$tmp/status" || fail "status clone: $(cat "$tmp/status")"
+grep -q 'site--feature-pay *wt *feature/pay *[^ ]* *dirty (1 file)' "$tmp/status" || fail "status: $(cat "$tmp/status")"
+grep -q 'site *clone *main *[^ ]* *dirty (1 file)' "$tmp/status" || fail "status clone: $(cat "$tmp/status")"
 "$ws" --wt-rm multi feature/pay 2>"$tmp/err" >/dev/null
 grep -q "uncommitted" "$tmp/err" || fail "dirty wt not protected"
 [[ -d $WS_ROOT/multi/site--feature-pay && ! -e $WS_ROOT/multi/remote-api--feature-pay ]] || fail "wt-rm partial"
@@ -249,10 +278,25 @@ git -C "$WS_ROOT/multi/site" show-ref --verify -q refs/heads/feature/pay || fail
 # pull: new upstream commit arrives; a non-git dir is skipped
 git -C "$tmp/seed-web" commit -q --allow-empty -m two && git -C "$tmp/seed-web" push -q "$tmp/remote-web.git" HEAD:main
 mkdir "$WS_ROOT/multi/notes"
-"$ws" --pull multi >/dev/null 2>&1
+git -C "$tmp/src/api" commit -q --allow-empty -m local
+ln -s "$tmp/src/api" "$WS_ROOT/multi/local-api"
+out=$("$ws" --pull multi 2>"$tmp/err")
+[[ "$out" == *$'=== local-api ===\n  (no upstream, skipped)'* ]] || fail "pull without upstream: $out"
+if grep -Ei '^(fatal|error):' "$tmp/err"; then fail "pull reported a Git error"; fi
+rm "$WS_ROOT/multi/local-api"
 [[ "$(git -C "$WS_ROOT/multi/site" log --oneline | wc -l | tr -d ' ')" == 2 ]] || fail "pull"
 
 # ---- v2: workspace numbers, menu, --json, --exec, --fetch, status flags, worktree options ----
+# Help prints the completion command without invoking a ws found on PATH.
+cat > "$tmp/bin/ws" <<'EOF'
+#!/bin/sh
+touch "$WS_HELP_MARKER"
+EOF
+chmod +x "$tmp/bin/ws"
+out=$(WS_HELP_MARKER="$tmp/help-ran-ws" "$ws" --help)
+grep -Fx "  eval \"\$(ws --completion bash)\"" <<<"$out" >/dev/null || fail "help completion example"
+[[ ! -e "$tmp/help-ran-ws" ]] || fail "help invoked ws"
+rm "$tmp/bin/ws"
 ln -s "$ws" "$tmp/bin/ws"   # completion shells out to `ws --config root`
 "$ws" --create aaa >/dev/null
 out=$("$ws" --list); grep -q '^ *1  aaa ' <<<"$out" && grep -q '^ *2  multi ' <<<"$out" || fail "list numbering: $out"
@@ -303,7 +347,12 @@ out=$("$ws" --exec multi --git-only -- git rev-parse --abbrev-ref HEAD); grep -q
 out=$("$ws" --exec multi --only notes -- pwd); grep -q "notes$" <<<"$out" || fail "exec cwd: $out"
 "$ws" --exec multi --only site -- sh -c 'exit 3' >/dev/null 2>"$tmp/err" && fail "exec should propagate failure" || true
 grep -q "failed in 1 of 1" "$tmp/err" || fail "exec failure summary: $(cat "$tmp/err")"
-"$ws" --exec multi --only nope -- true >/dev/null 2>&1 && fail "exec with no match should fail" || true
+rc=0
+"$ws" --exec multi --only site,nope -- touch "$tmp/exec-ran" >"$tmp/out" 2>"$tmp/err" || rc=$?
+[[ $rc -eq 1 && ! -e "$tmp/exec-ran" ]] || fail "exec must reject unknown projects before running"
+for name in nope site remote-api notes; do
+  grep -F -- "$name" "$tmp/err" >/dev/null || fail "exec diagnostic omitted $name"
+done
 "$ws" --exec multi >/dev/null 2>&1 && fail "exec without command should fail" || true
 
 # status flags: a branch contained in main is "merged"; --delete-branch only drops merged branches
@@ -397,18 +446,44 @@ printf 'y\n' | "$ws" --delete cpl >/dev/null
 
 # completions are valid shell and complete flags, workspaces and projects
 "$ws" --completion bash | bash -n || fail "bash completion syntax"
-if command -v zsh >/dev/null 2>&1; then "$ws" --completion zsh | zsh -n || fail "zsh completion syntax"; fi
 out=$("$ws" --completion fish); grep -q -- '-a --wt-add' <<<"$out" || fail "fish completion"
 "$ws" --completion nope >/dev/null 2>&1 && fail "bad shell accepted" || true
+touch "$WS_ROOT/loose-file"
 bash -c '
   eval "$("$1" --completion bash)"
   COMP_WORDS=(ws --stat); COMP_CWORD=1; _ws
-  [[ "${COMPREPLY[*]}" == "--status" ]] || { echo "flag: ${COMPREPLY[*]}"; exit 1; }
+  [[ "${COMPREPLY[*]}" == "--status" ]] || exit 1
   COMP_WORDS=(ws --status ""); COMP_CWORD=2; _ws
-  [[ " ${COMPREPLY[*]} " == *" multi "* ]] || { echo "workspace: ${COMPREPLY[*]}"; exit 1; }
-  COMP_WORDS=(ws --claude multi ""); COMP_CWORD=3; _ws
-  [[ " ${COMPREPLY[*]} " == *" site "* ]] || { echo "project: ${COMPREPLY[*]}"; exit 1; }
+  [[ " ${COMPREPLY[*]} " == *" multi "* && " ${COMPREPLY[*]} " != *" loose-file "* ]] || exit 1
+  for cmd in --claude --codex; do
+    COMP_WORDS=(ws "$cmd" multi ""); COMP_CWORD=3; _ws
+    [[ "${COMPREPLY[*]}" == "--repo --" ]] || exit 1
+    COMP_WORDS=(ws "$cmd" multi --repo si); COMP_CWORD=4; _ws
+    [[ "${COMPREPLY[*]}" == site ]] || exit 1
+    COMP_WORDS=(ws "$cmd" multi -- ""); _ws
+    [[ ${#COMPREPLY[@]} -eq 0 ]] || exit 1
+  done
 ' _ "$ws" || fail "bash completion behavior"
+
+if command -v zsh >/dev/null 2>&1; then
+  "$ws" --completion zsh | zsh -n || fail "zsh completion syntax"
+  zsh -fc '
+    compdef() { :; }
+    compadd() { shift; candidates=("$@"); }
+    eval "$("$1" --completion zsh)"
+    words=(ws --status ""); CURRENT=3; _ws
+    [[ " ${candidates[*]} " == *" multi "* && " ${candidates[*]} " != *" loose-file "* ]] || exit 1
+    for cmd in --claude --codex; do
+      words=(ws "$cmd" multi ""); CURRENT=4; _ws
+      [[ "${candidates[*]}" == "--repo --" ]] || exit 1
+      words=(ws "$cmd" multi --repo ""); CURRENT=5; _ws
+      [[ " ${candidates[*]} " == *" site "* ]] || exit 1
+      candidates=()
+      words=(ws "$cmd" multi -- ""); _ws
+      [[ ${#candidates[@]} -eq 0 ]] || exit 1
+    done
+  ' _ "$ws" || fail "zsh completion behavior"
+fi
 
 # the committed ws must match src/
 "$root/build.sh" --check || fail "ws is stale; run ./build.sh"
@@ -420,7 +495,9 @@ rm -rf "$WS_ROOT/multi" && mkdir "$WS_ROOT/multi" && cp "$tmp/conf.keep" "$WS_RO
 "$ws" --bootstrap multi >/dev/null
 [[ -d $WS_ROOT/multi/site/.git && -d $WS_ROOT/multi/remote-api/.git && -e $WS_ROOT/multi/site--hotfix/.git ]] || fail "bootstrap"
 [[ -e $WS_ROOT/multi/.claude/agents/site--helper.md ]] || fail "bootstrap relink"
-out=$("$ws" --bootstrap multi 2>&1); grep -q "site present" <<<"$out" || fail "bootstrap not idempotent"
+out=$("$ws" --bootstrap multi 2>&1)
+grep -q "site present" <<<"$out" || fail "bootstrap not idempotent"
+grep -F "ws --add multi <path>" <<<"$out" >/dev/null || fail "bootstrap symlink hint"
 
 # publish to a plain git url, then delete refuses while real checkouts exist
 git init -q --bare "$tmp/shell.git"

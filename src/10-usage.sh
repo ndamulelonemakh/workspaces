@@ -107,7 +107,7 @@ Examples:
   ws --wt-rm shop feature/checkout --delete-branch
   ws --checkpoint shop before-refactor
   ws --restore shop before-refactor
-  eval "$(ws --completion bash)"
+  eval "\$(ws --completion bash)"
 EOF
 }
 
